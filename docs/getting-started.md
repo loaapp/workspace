@@ -42,7 +42,7 @@ release is packed; the installer then does the rest. Set `SYSTEM` to your machin
 ```
 git clone https://github.com/loaapp/workspace.git
 cd workspace
-VERSION=v0.14.0
+VERSION=v0.14.1
 SYSTEM=darwin_arm64
 git checkout "$VERSION"
 mkdir -p dist && go build -trimpath -o dist/workspace ./cmd/workspace
