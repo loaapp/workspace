@@ -1,0 +1,24 @@
+# The Workspace daemon's configuration inside Amazon Bedrock AgentCore Runtime
+# (docs/serve.md, "Platform agentcore"). The platform sets the listen address
+# (0.0.0.0:8000), the token header (X-Workspace-Token) and GET /ping.
+platform: agentcore
+
+root: /srv/workspace/app
+data: /var/lib/workspace
+sandbox: bubblewrap
+
+author:
+  name: Workspace
+  email: workspace@example.invalid
+
+# The remote is a placeholder: start.sh puts WORKSPACE_REMOTE in its place
+# before the daemon starts.
+git:
+  remote: https://github.com/OWNER/REPOSITORY.git
+  credential: git
+  push: branch
+
+# start.sh sets the secret `git` here from AWS Secrets Manager.
+secrets:
+  source: file
+  dir: /etc/workspace/secrets

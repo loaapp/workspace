@@ -1,0 +1,20 @@
+# The Workspace daemon's configuration in a container whose port is published to the
+# host's loopback (docs/serve.md, "Platform container"):
+#
+#   docker run -p 127.0.0.1:8000:8000 ...
+#
+# Never -p 8000:8000: that publishes it on every interface of the host, in plain HTTP, and
+# the daemon cannot see the mapping to refuse it. The token is required; its hash is in
+# <data>/token.sha256 (`workspace token new`).
+platform: container
+# listen defaults to 0.0.0.0:8000
+# allowed_hosts defaults to localhost, 127.0.0.1 and ::1, whatever the port; name others here
+# (a host name the container is reached by on a Docker network), never a wildcard.
+
+root: /srv/workspace/app
+data: /var/lib/workspace
+sandbox: bubblewrap
+
+author:
+  name: Workspace
+  email: workspace@example.invalid

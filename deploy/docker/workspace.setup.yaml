@@ -1,0 +1,11 @@
+# The daemon's configuration in the Docker deployment when the workspace is placed by the
+# embedder's first call (WORKSPACE_SETUP=first_call; docs/serve.md, "Setup at first use").
+# start.sh uses it in place of workspace.yaml. The root is empty; the spec puts the remote,
+# the branch, the author, the hosts and the credential in place, and cannot set what is here:
+# the confinement is the image's.
+platform: container
+setup: first_call
+root: /srv/workspace/app
+data: /var/lib/workspace
+listen: 0.0.0.0:8000
+sandbox: bubblewrap

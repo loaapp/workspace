@@ -1,0 +1,127 @@
+name: Seatbelt
+
+# The engine's confinement tests under Seatbelt, the sandbox a workspace on a
+# Mac runs its commands in. CI's main job is Linux, where those tests run
+# bubblewrap, so without this nothing runs the Seatbelt strategy. It runs on
+# GitHub's hosted macOS runner, which a pull request from anywhere may use, so
+# no machine of the project's is reachable from it. It reports beside `check`;
+# a failure here is read like any other.
+#
+# It runs only for a change to what confines a command: the sandbox, the
+# egress proxy, the address guard, and the engine's files that build a
+# command's confinement (the ones that import the sandbox or the proxy), and
+# for a change to the daemon's macOS keychain source (daemon/keychain*.go),
+# which is cgo code that the Linux runner never builds.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine/sandbox/**"
+      - "engine/proxy/**"
+      - "egress/**"
+      - "engine/detach*.go"
+      - "engine/sandbox_look*.go"
+      - "engine/engine.go"
+      - "engine/env.go"
+      - "engine/process.go"
+      - "engine/refused.go"
+      - "engine/seam.go"
+      - "engine/workspace.go"
+      - "engine/files/path.go"
+      - "daemon/keychain*.go"
+      - "cli/secret_keychain_test.go"
+      - ".github/workflows/seatbelt.yml"
+  pull_request:
+    paths:
+      - "engine/sandbox/**"
+      - "engine/proxy/**"
+      - "egress/**"
+      - "engine/detach*.go"
+      - "engine/sandbox_look*.go"
+      - "engine/engine.go"
+      - "engine/env.go"
+      - "engine/process.go"
+      - "engine/refused.go"
+      - "engine/seam.go"
+      - "engine/workspace.go"
+      - "engine/files/path.go"
+      - "daemon/keychain*.go"
+      - "cli/secret_keychain_test.go"
+      - ".github/workflows/seatbelt.yml"
+  workflow_dispatch:
+
+# A pull request's newer commit cancels its older run; a push to main is a
+# group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  seatbelt:
+    name: seatbelt
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: this runner can sandbox with Seatbelt
+        run: |
+          if ! out="$(sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>&1)"; then
+            echo "::error title=Seatbelt cannot sandbox on ${RUNNER_NAME}::sandbox-exec was refused: ${out}"
+            exit 1
+          fi
+          echo "sandbox-exec sandboxes on ${RUNNER_NAME} ($(sw_vers -productVersion), $(uname -m)) as $(id -un)"
+
+      # As on the Linux runner, no test may skip here (internal/testenv): on a
+      # Mac every test of these packages runs, the Seatbelt ones among them,
+      # and one that would have skipped fails, saying what the machine lacks.
+      - name: go test, the engine and what confines it (no test may skip)
+        env:
+          WORKSPACE_TEST_NO_SKIP: "1"
+        run: .github/scripts/go-test-report.sh -count=1 -timeout 15m ./engine ./engine/sandbox/... ./engine/proxy/... ./egress/...
+
+      # The daemon's secrets in a keychain of this run's own, through the
+      # Security framework (daemon/keychain_darwin_cgo.go, built here only: it
+      # needs macOS and cgo). The runner has no login session and no login
+      # keychain. So each run makes a keychain in its temp
+      # directory, unlocked with a password made here and never written down,
+      # and the tests name it (WORKSPACE_TEST_KEYCHAIN); the user's default is
+      # not touched. The step after the tests deletes it, whatever happened;
+      # one a cut-short run left is in a temp directory the runner clears.
+      - name: a keychain for this run
+        run: |
+          kc="$RUNNER_TEMP/workspace-test.keychain-db"
+          pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$pw"
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          echo "a keychain of this run's own: $kc"
+
+      - name: go test, the daemon's keychain secrets (no test may skip)
+        env:
+          WORKSPACE_TEST_NO_SKIP: "1"
+          WORKSPACE_TEST_KEYCHAIN: ${{ runner.temp }}/workspace-test.keychain-db
+        run: .github/scripts/go-test-report.sh -count=1 -timeout 5m -run 'Keychain' ./daemon ./cli
+
+      - name: delete this run's keychain
+        if: always()
+        run: |
+          kc="$RUNNER_TEMP/workspace-test.keychain-db"
+          if [ -e "$kc" ]; then security delete-keychain "$kc"; fi
+          # create-keychain adds it to the user's search list; a list that
+          # still names a keychain that is gone keeps only those that are there
+          keep="$(security list-keychains -d user | tr -d ' "' | while read -r k; do
+            if [ -e "$k" ]; then echo "$k"; fi
+          done)"
+          if [ -n "$keep" ]; then security list-keychains -d user -s $keep; fi
+          echo "search list now: $(security list-keychains -d user | tr -d '\n')"

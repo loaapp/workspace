@@ -1,0 +1,24 @@
+Loa Workspace: a place for an agent to work on code without living there.
+
+`workspace serve` serves one workspace on a machine its owner controls, to
+the sessions that hold its token. `workspace secret set` sets the git token it
+uses, from a file. `workspace conformance` says whether an MCP
+server keeps the rules of workspace/1.
+
+Usage:
+  workspace [flags]
+  workspace [command]
+
+Available Commands:
+  completion  Generate the autocompletion script for the specified shell
+  conformance Check an MCP server against the rules of workspace/1
+  help        Help about any command
+  secret      Set, list and remove the secrets the daemon keeps, such as its git token
+  serve       Serve one workspace over MCP to the sessions that hold its token
+  token       Make the token that callers of a workspace present
+
+Flags:
+  -h, --help      help for workspace
+  -v, --version   version for workspace
+
+Use "workspace [command] --help" for more information about a command.

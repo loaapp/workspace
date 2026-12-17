@@ -1,0 +1,41 @@
+# The Workspace daemon's configuration on a Mac (docs/serve.md), as the
+# installer writes it to
+#   ~/Library/Application Support/run.loa.workspace/config/workspace.yaml
+# when there is none. Read strictly: a key the daemon does not know is an
+# error. The installer writes your home directory into it in place of a placeholder.
+
+# The workspace: a directory holding one git repository, which you cloned.
+# Edit this to where yours is; the daemon does not start until it exists.
+root: __HOME__/Workspace/app
+
+# The daemon's own directory. Never inside the workspace.
+data: __HOME__/Library/Application Support/run.loa.workspace/data
+
+# Where it listens: a loopback port.
+listen: 127.0.0.1:7443
+
+# How a command is confined. Said, never guessed; probed at every start.
+sandbox: seatbelt
+
+# Who the workspace's commits are by.
+author:
+  name: Workspace
+  email: workspace@example.invalid
+
+# The PATH of a command and of git. The daemon's own PATH under launchd is
+# minimal, so Homebrew's directories are named here.
+path: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+
+# Hosts a command may reach, through the daemon's proxy. Empty: none.
+allow: []
+
+# The gated git tools. Without this, neither git_fetch nor git_push is
+# listed: the agent commits, and the owner pushes. The credential is a secret,
+# set with
+#   workspace secret set git --from-file - --config "$HOME/Library/Application Support/run.loa.workspace/config/workspace.yaml"
+# and kept in the login keychain by default. See docs/decisions/git-credential.md
+# before putting a credential on a machine.
+#   git:
+#     remote: https://github.com/acme/app.git
+#     credential: git
+#     push: branch

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The Workspace daemon as a LaunchAgent (docs/install.md, "From a release").
+
+  A template: launchd does not expand "~" or $HOME, so deploy/install.sh
+  writes your home directory into it, in place of a placeholder, as it writes this to
+  ~/Library/LaunchAgents/run.loa.workspace.plist. It is the only placeholder.
+
+  It runs as the person who installed it, in their login session, while they
+  are logged in. launchd gives a job a minimal PATH, so the one below names
+  Homebrew's directories explicitly; the PATH of the workspace's own commands
+  is the configuration's `path`, not this one.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>run.loa.workspace</string>
+
+	<!-- shows "Workspace" and its icon, not the developer's name, in Login Items -->
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>run.loa.workspace</string>
+	</array>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/.local/bin/workspace</string>
+		<string>serve</string>
+		<string>--config</string>
+		<string>__HOME__/Library/Application Support/run.loa.workspace/config/workspace.yaml</string>
+	</array>
+
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<!-- a daemon that cannot start (a configuration fault) is tried again every ten seconds, not in a tight loop -->
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+
+	<key>WorkingDirectory</key>
+	<string>__HOME__/Library/Application Support/run.loa.workspace</string>
+
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/Workspace/workspace.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/Workspace/workspace.err.log</string>
+
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+</dict>
+</plist>

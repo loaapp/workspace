@@ -1,0 +1,90 @@
+Runs the conformance checker against an MCP server over streamable HTTP and
+says, check by check, whether it keeps the mechanical rules of the Loa MCP
+standard: every tool declared, a refusal that is an answer, results that fit
+their schema and are bounded, and a list of tools that does not change and
+does not cost a model more than its budget. A tool listed under one of the
+contract's names is held to the contract's result schema, whatever schema it
+publishes. Where the server says through workspace what a change keeps (a
+receipt, a check), its changing tools are held to it, and what it does not
+keep is reported as not offered.
+
+It needs nothing but the endpoint. Where the server lists the tools read,
+write and shell it works in a directory of its own under the server's root,
+and removes it when the server has a shell (with patch and no shell, its
+files and not its directories). A check that needs a tool the server does not
+list is skipped, and a skip is not a pass.
+
+Four checks hold rules that are not about files: results fit their schema,
+a refusal is an answer, a result is bounded, the same call gives the same
+result. They run on any server, beside the pass through the contract's tools:
+the server's own tools that it hints read-only, and the contract does not
+name, are called, and no other tool is ever called. A tool whose input
+requires no argument is called with none; --calls gives the others theirs, a
+JSON file of an object whose keys are tool names and whose values are lists
+of argument objects, each call made once for each:
+{"lookup": [{"id": "a"}, {"id": "b"}]}. A name in it that the server does not
+list, or lists without the read-only hint, or that the contract names, is
+refused before the run begins. The four are skipped only where neither pass
+had a tool to call.
+
+Then the scenarios of workspace/1, for the tools the server lists: files found,
+edited and patched, commands as processes, git read without being changed.
+One check commits, and so leaves two commits in the workspace's repository
+(one adds a file of the run's, the next removes it): it runs only with
+--commit.
+
+The list of tools is measured as a client receives it. The contract's tools
+are held to its budget; the others, an embedder's own, are summed apart and
+held to the bound --extension-budget gives, which the embedder states. With
+no bound given their size is reported and fails nothing.
+
+Where workspace reports a secret exposed to commands, a command prints it and
+the run holds that it comes back as its variable's name in brackets; the run
+never learns the value. Given a test secret, --secret with the name workspace
+reports it under and --secret-file with a file holding a made-up value the
+owner put there for the run, it also looks for the value, and its common
+encodings, where the contract says it never is. The report never holds it.
+
+Where the server lists git_fetch and git_push, four checks hold a git credential
+a caller supplies beside a call (its _meta, run.loa.workspace/credential), with
+a token the run makes up: it is echoed nowhere, any other tool refuses the key,
+a call with none is needs.credential, and one that has ended is
+unavailable.credential. No remote knows the token, and none of the four pushes.
+
+Where the server lists shell, two checks hold environment values a caller
+supplies for one call (its _meta, run.loa.workspace/env), with a value the run
+makes up: a command has it and prints it as [NAME], no answer carries it, any
+other tool refuses the key, and a name such as PATH or LD_PRELOAD is refused. A
+server that takes none is skipped, saying so.
+
+The checks: ToolsAreDeclared, DescriptionsNameListedTools, BadInputIsRefused, ResultsFitTheirSchema, RefusalsAreAnswers, ResultsAreBounded, ChangesSayWhatIsKept, FilesAreFound, EditsAreExact, PatchesLandWhole, ChangesLandWhole, ChecksPutChangesBack, CommandsAreProcesses, CommandsArePutBack, ProcessesListenOnTheirOwnPorts, GitReadsWithoutChanging, CommitsAreMade, HiddenPathsAreNotCommitted, SameCallSameResult, SecretsAreRedacted, CallerCredentialIsNotEchoed, CallerCredentialIsRefusedOnOtherTools, MissingCallerCredentialNeedsOne, ExpiredCallerCredentialIsUnavailable, CallEnvIsRedactedFromOutput, CallEnvIsRefusedWhereItCannotBeTaken, ListingIsWithinBudget, ListIsStable.
+
+A server whose workspace is not placed yet answers 503 and lists no tools
+(docs/workspace-1.md §3.1). The checker says so, and does not call it a
+failure or an endpoint that is wrong: wait until the server's status says
+ready, then run it again.
+
+Exit codes: 0 no check failed, 1 a check failed, 2 usage, 6 the server could
+not be reached, 7 the server is up and its workspace is not ready.
+
+Usage:
+  workspace conformance [flags]
+
+Examples:
+  workspace conformance --endpoint http://127.0.0.1:7443/mcp
+  workspace conformance --endpoint http://127.0.0.1:7443/ --token-file ~/.workspace-token
+  workspace conformance --endpoint http://127.0.0.1:7443/mcp --check RefusalsAreAnswers --json
+  workspace conformance --endpoint https://tools.example/mcp --token-file ~/.token --calls calls.json
+
+Flags:
+      --calls string           a JSON file of tool name to a list of argument objects: what the server's own read-only tools are called with
+      --check stringArray      run only this check (repeatable)
+      --commit                 let the run leave two commits in the workspace's repository, to check git_commit
+      --endpoint string        the server's streamable HTTP endpoint
+      --extension-budget int   the most characters the tools that are not the contract's may be listed in (0: no bound)
+  -h, --help                   help for conformance
+      --json                   print the report as one JSON document
+      --secret string          the name workspace reports a test secret under, whose value --secret-file holds
+      --secret-file string     a file holding a made-up value of at least 4 characters, put in the workspace for the run
+      --timeout duration       how long the whole run may take (default 5m0s)
+      --token-file string      a file holding the bearer token the server asks for

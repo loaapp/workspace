@@ -1,0 +1,45 @@
+# The Workspace daemon's configuration (docs/serve.md). Read strictly: a key
+# the daemon does not know is an error.
+
+# The workspace: a directory holding one git repository, which you cloned.
+root: /srv/workspace/app
+
+# The daemon's own directory. Never inside the workspace.
+data: /var/lib/workspace
+
+# Where it listens. On a machine that is the daemon's alone, a loopback
+# port. On a machine with other users, a socket in a directory of its own:
+#   listen: unix:/run/workspace/mcp.sock
+listen: 127.0.0.1:7443
+
+# How a command is confined. Said, never guessed; probed at every start.
+sandbox: bubblewrap
+
+# Who the workspace's commits are by.
+author:
+  name: Workspace
+  email: workspace@example.invalid
+
+# Hosts a command may reach, through the daemon's proxy. Empty: none.
+allow: []
+
+# Directories that are empty to every command: other users' homes.
+hide: []
+
+# The gated git tools. Without this, neither git_fetch nor git_push is
+# listed: the agent commits, and the owner pushes. The remote is named here
+# and never read from the repository. The credential is a secret, set with
+#   workspace secret set git --from-file - --config /etc/workspace/workspace.yaml
+# and named here; no command reads it. (credential_file: <path> names a file you
+# keep yourself instead.) On macOS the secret is in the login keychain by default;
+# `secrets: {source: file}` keeps files (docs/serve.md). See
+# docs/decisions/git-credential.md before putting a credential on a machine.
+#   git:
+#     remote: https://github.com/acme/app.git
+#     credential: git
+#     push: branch
+
+# A snapshot of the repository's files is taken before and after every
+# command, so a command's changes are known and restore_files can put them
+# back. To turn them off:
+#   snapshots: {off: true}

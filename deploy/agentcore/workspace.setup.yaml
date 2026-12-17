@@ -1,0 +1,12 @@
+# The Workspace daemon's configuration inside Amazon Bedrock AgentCore Runtime when the
+# workspace is placed by the embedder's first call (WORKSPACE_SETUP=first_call;
+# docs/serve.md, "Setup at first use"). start.sh uses it in place of workspace.yaml and
+# places nothing: no remote, no clone, no push credential. The platform sets the listen
+# address (0.0.0.0:8000), the token header (X-Workspace-Token) and GET /ping, which says
+# HealthyBusy while the workspace is being placed.
+platform: agentcore
+setup: first_call
+
+root: /srv/workspace/app
+data: /var/lib/workspace
+sandbox: bubblewrap

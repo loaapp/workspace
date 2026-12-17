@@ -1,0 +1,26 @@
+# Build output
+bin/
+dist/
+*.test
+*.out
+coverage.*
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Local state
+.local/
+
+# Agent worktrees
+.claude/worktrees/
+
+# Editor
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Logs
+*.log

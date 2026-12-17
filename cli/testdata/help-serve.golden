@@ -1,0 +1,34 @@
+Serves the workspace the configuration names: one directory holding one git
+repository, reached over MCP (workspace/1) by callers that present its token.
+
+It listens on a loopback address, or on a Unix socket in a directory of its
+own, and is reached through a tunnel, such as
+`ssh -L 7443:127.0.0.1:7443 <machine>` or
+`ssh -L 7443:/run/workspace/mcp.sock <machine>`. Every request must carry the token
+that `workspace token new` printed (Authorization: Bearer <token>); the
+daemon keeps only the token's hash.
+
+With `setup: first_call` the directory is empty and the daemon serves only its
+control routes until the embedder that holds the token places the workspace
+with PUT /control/setup; GET /control/status says when it is ready. Its MCP
+route answers 503 and lists no tools until then.
+
+The confinement the configuration asks for is probed at the start. If the
+machine cannot give it, the daemon does not start. It runs until it is
+interrupted, then stops taking calls, lets the calls in flight answer, and
+ends the workspace's processes. Its log is on stderr: one line for each call,
+with the tool and the refusal's code, never an argument or a header.
+
+Exit codes: 0 it was stopped, 1 it could not start or failed, 2 usage or a
+configuration that is not valid, 6 the address could not be listened on.
+
+Usage:
+  workspace serve [flags]
+
+Examples:
+  workspace token new --config /etc/workspace/workspace.yaml
+  workspace serve --config /etc/workspace/workspace.yaml
+
+Flags:
+      --config string   the daemon's configuration file
+  -h, --help            help for serve

@@ -1,0 +1,59 @@
+name: Walk (Linux)
+
+# docs/getting-started.md walked on a fresh Linux machine, from a release:
+# deploy/walk-linux.sh on a GitHub-hosted Ubuntu 24.04 runner (a fresh virtual
+# machine for this job, thrown away after it), which installs the release's
+# binary and its system unit for real, starts the daemon and runs the checker
+# against it. By hand only (Actions > Walk (Linux) > Run workflow, or
+# `gh workflow run walk-linux.yml -f tag=v0.10.3`); no schedule and no pull
+# request runs it, and no check depends on it. The job's log is the evidence:
+# each step prints its heading, and the last line is WALK PASSED or WALK FAILED.
+#
+# The script changes the machine (a user, /usr/local/bin, /etc, a unit), so it
+# runs only on a machine that lives for one job, never on the Seatbelt runner
+# or a developer's own.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to walk (v0.10.3)
+        required: true
+
+permissions:
+  contents: read # the release's files, through the job's own token
+
+jobs:
+  walk:
+    name: walk (linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: the machine
+        run: |
+          [ "$GITHUB_ACTIONS" = true ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::not a GitHub-hosted runner: the walk changes the machine it runs on"; exit 1; }
+          . /etc/os-release
+          echo "$PRETTY_NAME  $(uname -m)  kernel $(uname -r)  user $(id -un)  init $(ps -p 1 -o comm=)"
+
+      # the page's own download step is `gh release download`
+      - name: gh, when the image has none
+        run: |
+          if ! command -v gh >/dev/null; then
+            sudo DEBIAN_FRONTEND=noninteractive apt-get update -q
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q gh
+          fi
+          gh --version
+
+      # No pipe: the step's verdict is the script's.
+      - name: the walk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: sh deploy/walk-linux.sh "$TAG"
+
+      - name: the daemon's log, when the walk failed
+        if: ${{ failure() }}
+        run: |
+          sudo systemctl status workspace --no-pager || true
+          sudo journalctl -u workspace --no-pager -n 200 || true

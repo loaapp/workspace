@@ -1,0 +1,65 @@
+# The Workspace daemon as a systemd unit (docs/install.md).
+#
+# It runs as a user of its own, with no privilege and none to gain. What it
+# may write is the workspace, its own data directory and its runtime
+# directory; the rest of the machine is read-only to it, and other users'
+# homes are not there at all. Its commands are confined further by
+# bubblewrap, which needs namespaces: so this unit restricts none.
+
+[Unit]
+Description=Loa Workspace daemon
+Documentation=https://github.com/loaapp/workspace
+After=network.target
+
+[Service]
+User=workspace
+Group=workspace
+ExecStart=/usr/local/bin/workspace serve --config /etc/workspace/workspace.yaml
+
+# /var/lib/workspace (0700) for the state and the token's hash, and
+# /run/workspace (0750) for the socket, made and owned by systemd's word.
+StateDirectory=workspace
+StateDirectoryMode=0700
+RuntimeDirectory=workspace
+RuntimeDirectoryMode=0750
+
+# A stop: the daemon is told, takes no new call, lets held calls answer and
+# ends the workspace's processes. Whatever is left of its group is killed.
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+
+# No privilege, and none to gain.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+# Not ProtectKernelTunables: it lays read-only mounts over parts of /proc,
+# and the kernel then refuses the fresh /proc that bubblewrap mounts for each
+# command ("Can't mount proc on /newroot/proc: Operation not permitted"; the
+# Linux walk on Ubuntu 24.04, run 43783980711). The daemon's user cannot
+# write the kernel's tunables in any case; it is not root.
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+UMask=0077
+# The workspace is the one place outside its own directories it writes.
+# Name it here as the configuration's `root` names it.
+ReadWritePaths=/srv/workspace
+
+# Bounds on the daemon and everything it starts, so that a command that runs
+# away cannot starve the rest of the machine. Size them for the machine.
+MemoryMax=4G
+TasksMax=512
+CPUQuota=200%
+
+[Install]
+WantedBy=multi-user.target

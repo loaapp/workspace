@@ -1,0 +1,22 @@
+Makes a new token for the workspace the configuration names and prints it,
+alone, on stdout. This is the only time the token is shown: the daemon keeps
+its hash under its data directory and nothing else, so a token that is lost
+is replaced by making another. A new token takes the place of the one before,
+which stops working when the daemon next starts. A running daemon keeps the token
+it started with until it restarts. Where the workspace was placed by its first
+call, the new hash is put in the daemon's record of the setup too, and the
+daemon's own later writes of it keep it; if the record cannot be read, nothing
+is changed and no token is made.
+
+Run it as the daemon's user. Give the token to the sessions that may call the
+workspace, and keep it out of the workspace itself.
+
+Usage:
+  workspace token new [flags]
+
+Examples:
+  workspace token new --config /etc/workspace/workspace.yaml
+
+Flags:
+      --config string   the daemon's configuration file
+  -h, --help            help for new

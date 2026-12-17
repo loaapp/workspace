@@ -1,0 +1,334 @@
+name: Release
+
+# A release is made from a tag: `git tag -a v0.10.0 -m "<notes>"` and push the
+# tag. It builds the daemon for linux/amd64, linux/arm64, darwin/arm64 and
+# darwin/amd64, packs a tarball for each, writes SHA256SUMS, and creates a
+# DRAFT GitHub release holding them, with the tag's annotation as its notes.
+# Someone publishes the draft by hand. A release is downloaded with `gh release download`
+# (docs/install.md, "From a release").
+#
+# The darwin binaries are signed with the Developer ID and notarized, in the
+# macos job on GitHub's macOS runner, when the repository variable
+# SIGNING_READY is 'true' (the Apple organisation secrets are then made visible
+# to the repository). When it is not, a tag's run is still green: the macos job
+# is not run, a notice says why, and the draft release holds the linux
+# tarballs and SHA256SUMS alone, and says in its notes that there is no macOS
+# build. The linux binaries are never signed. Only the variable is read to
+# decide: no secret is tested or printed.
+#
+# `workflow_dispatch` is a dry run, from any branch: it builds, packs and
+# uploads everything to the run, and publishes nothing. It never runs for a
+# pull request.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # The tag, or for a dry run the commit: v0.10.0, or dryrun-<sha>. A name, so
+  # a file name holds it. (Expressions have no substring: the whole sha.)
+  RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('dryrun-{0}', github.sha) }}
+  IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  linux:
+    name: build linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # The getting-started page is read from a tag (the site takes it from
+      # one), so a tag whose page names another version is not released.
+      - name: getting-started names this version
+        if: env.IS_TAG == 'true'
+        run: |
+          got="$(sed -n 's/^VERSION=//p' docs/getting-started.md)"
+          if [ "$got" != "${RELEASE_VERSION}" ]; then
+            echo "::error file=docs/getting-started.md,title=Another version on the page::docs/getting-started.md says VERSION=${got:-nothing}, and this tag is ${RELEASE_VERSION}. Change the page on main, then tag again."
+            exit 1
+          fi
+          echo "docs/getting-started.md says VERSION=${got}"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # No cgo: static binaries. The variable is main.version in cmd/workspace.
+      - name: build
+        run: |
+          commit="$(git rev-parse --short HEAD)"
+          date="$(date -u +%F)"
+          for arch in amd64 arm64; do
+            mkdir -p "dist/linux_${arch}"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X main.version=${RELEASE_VERSION} -X main.commit=${commit} -X main.date=${date}" \
+              -o "dist/linux_${arch}/workspace" ./cmd/workspace
+          done
+          ls -l dist/*/workspace
+
+      - name: the amd64 binary runs and says its version
+        run: |
+          out="$(dist/linux_amd64/workspace --version)"
+          echo "$out"
+          case "$out" in *"${RELEASE_VERSION}"*) ;; *) echo "::error::the binary does not say ${RELEASE_VERSION}"; exit 1 ;; esac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux
+          path: dist/
+          if-no-files-found: error
+
+  # Said once, on a tag, when signing is not available: why there is no macOS build.
+  no-macos:
+    name: macOS build not made
+    if: vars.SIGNING_READY != 'true' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "::notice title=No macOS build::SIGNING_READY is not 'true' on this repository, so the macOS binaries are not built, signed or released. This release holds the Linux tarballs and SHA256SUMS."
+
+  macos:
+    name: build macos
+    # a dry run (dispatch) always builds it; a tag only when signing is available
+    if: vars.SIGNING_READY == 'true' || github.event_name == 'workflow_dispatch'
+    # GitHub's macOS runner, not a maintainer's Mac: a release does not wait on a
+    # laptop, and the notary password is never on it. cgo, for the keychain,
+    # builds only on macOS.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # cgo is on: the daemon's secrets go in the macOS keychain through the
+      # Security framework. The amd64 build is made by clang for x86_64 on this
+      # arm64 Mac; Go sets the architecture of the link from GOARCH, and clang
+      # is told the same.
+      - name: build
+        run: |
+          commit="$(git rev-parse --short HEAD)"
+          date="$(date -u +%F)"
+          for arch in arm64 amd64; do
+            case "$arch" in arm64) cc_arch=arm64 ;; amd64) cc_arch=x86_64 ;; esac
+            mkdir -p "dist/darwin_${arch}"
+            CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" CC="clang -arch ${cc_arch}" \
+              go build -trimpath \
+              -ldflags "-s -w -X main.version=${RELEASE_VERSION} -X main.commit=${commit} -X main.date=${date}" \
+              -o "dist/darwin_${arch}/workspace" ./cmd/workspace
+          done
+          ls -l dist/*/workspace
+          file dist/*/workspace
+
+      # ------------------------------------------------------------------
+      # SIGNING AND NOTARIZATION, when the repository variable SIGNING_READY
+      # is 'true'. A dry run (workflow_dispatch) signs and checks; only a tag
+      # is notarized. Any failure here fails the job, and so nothing is
+      # packaged or released.
+      #
+      # Organization secrets:
+      #   APPLE_CERT_APP          the Developer ID Application certificate with its
+      #                           private key, a .p12, base64 on one line
+      #   APPLE_CERT_PASSWORD     its password
+      #   APPLE_APP_IDENTITY      the identity's name, "Developer ID Application: <name> (<team>)"
+      #   APPLE_ID, APPLE_NOTARY_PASSWORD, APPLE_TEAM_ID   the notary's account,
+      #                           its app-specific password, and the team
+      #
+      # A bare Mach-O binary is signed and notarized but cannot be stapled: a
+      # ticket stays at Apple, and Gatekeeper finds it online. That is enough
+      # for a binary a person downloads with gh or curl and runs.
+      # ------------------------------------------------------------------
+      # A keychain of this run's own, put on the user's search list: codesign
+      # does not find an identity with --keychain alone (run 43780921230).
+      - name: signing, a keychain for this run
+        if: vars.SIGNING_READY == 'true'
+        env:
+          P12: ${{ secrets.APPLE_CERT_APP }}
+          P12_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/workspace-sign.keychain-db"
+          pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$pw"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$kc" -P "$P12_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" >/dev/null
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security list-keychains -d user
+
+      - name: signing, codesign with the hardened runtime and a timestamp
+        if: vars.SIGNING_READY == 'true'
+        env:
+          IDENTITY: ${{ secrets.APPLE_APP_IDENTITY }}
+        run: |
+          kc="$RUNNER_TEMP/workspace-sign.keychain-db"
+          for arch in arm64 amd64; do
+            # The identifier is named, not taken from the file's name.
+            codesign --force --sign "$IDENTITY" --keychain "$kc" \
+              --identifier run.loa.workspace \
+              --options runtime --timestamp "dist/darwin_${arch}/workspace"
+            codesign --verify --strict --verbose=2 "dist/darwin_${arch}/workspace"
+            codesign -dvv "dist/darwin_${arch}/workspace" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Timestamp|Runtime)'
+          done
+
+      # Only for a tag: Apple's notary is not asked about a dry run. The
+      # answer is read, not the exit status: a rejected submission is an error.
+      - name: signing, notarize
+        if: vars.SIGNING_READY == 'true' && env.IS_TAG == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for arch in arm64 amd64; do
+            zip="$RUNNER_TEMP/workspace_${arch}.zip"
+            ditto -c -k --keepParent "dist/darwin_${arch}/workspace" "$zip"
+            out="$RUNNER_TEMP/notary_${arch}.json"
+            xcrun notarytool submit "$zip" \
+              --apple-id "$APPLE_ID" --password "$APPLE_NOTARY_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+              --wait --output-format json > "$out" || true
+            cat "$out"
+            status="$(plutil -extract status raw -o - "$out" 2>/dev/null || true)"
+            if [ "$status" != "Accepted" ]; then
+              id="$(plutil -extract id raw -o - "$out" 2>/dev/null || true)"
+              if [ -n "$id" ]; then
+                xcrun notarytool log "$id" \
+                  --apple-id "$APPLE_ID" --password "$APPLE_NOTARY_PASSWORD" --team-id "$APPLE_TEAM_ID" || true
+              fi
+              echo "::error title=Not notarized::darwin_${arch}: the notary answered '${status:-nothing}'"
+              exit 1
+            fi
+            rm -f "$zip"
+          done
+
+      - name: signing, remove the keychain
+        if: always() && vars.SIGNING_READY == 'true'
+        run: |
+          kc="$RUNNER_TEMP/workspace-sign.keychain-db"
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s $(security list-keychains -d user | tr -d '"' | grep -v "workspace-sign.keychain-db")
+          if [ -e "$kc" ]; then security delete-keychain "$kc"; fi
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+      # ------------------------------------------------------------------
+      # end of the signing section
+      # ------------------------------------------------------------------
+
+      # Run what was built. The amd64 one runs here too if Rosetta is installed.
+      - name: smoke check, the darwin binaries run and say their version
+        run: |
+          out="$(dist/darwin_arm64/workspace --version)"
+          echo "$out"
+          case "$out" in *"${RELEASE_VERSION}"*) ;; *) echo "::error::the binary does not say ${RELEASE_VERSION}"; exit 1 ;; esac
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 dist/darwin_amd64/workspace --version
+          else
+            echo "::notice::no Rosetta here: the amd64 binary was built, not run"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-macos
+          path: dist/
+          if-no-files-found: error
+
+  # Tarballs and SHA256SUMS, for a dry run too (they are uploaded to the run);
+  # only a tag goes on to a release.
+  package:
+    name: package
+    needs: [linux, macos, no-macos]
+    # the macos job is skipped when signing is not available: that is not a failure
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SIGNING_READY: ${{ vars.SIGNING_READY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: bins
+          merge-multiple: true
+
+      - name: tarballs and SHA256SUMS
+        run: |
+          want="linux_amd64 linux_arm64 darwin_arm64 darwin_amd64"
+          for target in $want; do
+            if [ ! -f "bins/${target}/workspace" ]; then
+              case "$target" in darwin_*) if [ "$SIGNING_READY" != true ]; then continue; fi ;; esac
+              if [ "$IS_TAG" = true ]; then
+                echo "::error::no ${target} binary: a release is not made without it"
+                exit 1
+              fi
+              echo "::warning::no ${target} binary; the dry run has no tarball for it"
+              continue
+            fi
+            chmod +x "bins/${target}/workspace"
+            .github/scripts/package-release.sh "$RELEASE_VERSION" "${target%_*}" "${target#*_}" "bins/${target}/workspace" release
+          done
+          cd release
+          sha256sum workspace_*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    name: draft release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: release
+
+      # The checkout may have turned an annotated tag into a lightweight one:
+      # fetch it again, so its annotation is there.
+      - name: the tag's annotation, as the notes
+        env:
+          SIGNING_READY: ${{ vars.SIGNING_READY }}
+        run: |
+          git fetch --force origin "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
+          git tag -l --format='%(contents)' "${RELEASE_VERSION}" > notes.md
+          if [ -z "$(tr -d '[:space:]' < notes.md)" ]; then
+            echo "${RELEASE_VERSION}" > notes.md
+            echo "::warning::the tag has no annotation; the notes are its name"
+          fi
+          if [ "${SIGNING_READY:-}" != true ]; then
+            printf '\nThere is no macOS build in this release: macOS binaries are signed and notarized, and signing is not available for this repository yet. Build from source (docs/getting-started.md).\n' >> notes.md
+          fi
+          cat notes.md
+
+      - name: a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${RELEASE_VERSION}" release/workspace_*.tar.gz release/SHA256SUMS \
+            --repo "${GITHUB_REPOSITORY}" --verify-tag --draft \
+            --title "${RELEASE_VERSION}" --notes-file notes.md

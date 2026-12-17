@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A pull request's newer commit cancels its older run. Each push to main is a
+# group of its own (its commit), so every merge gets a completed answer.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # The required check is `check`: the build, vet, gofmt, tidy and the whole test
+  # suite with no test allowed to skip, on a GitHub-hosted runner, so that a pull
+  # request from anywhere never reaches a machine of ours. `check (git 2.43)` runs
+  # the same on Ubuntu 24.04 with the oldest git the engine is proved on.
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: check
+            os: ubuntu-latest
+            git: ""
+          - name: check (git 2.43)
+            os: ubuntu-24.04
+            git: "2.43"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false # a fresh runner has no cache to restore, and the action's own would cost more than it saves here
+
+      # 2.43 stages nothing for a long named path given exclude pathspecs and
+      # exits 0 (found 2026-11-16, fixed in v0.10.5), and only a test run on that
+      # git can fail for it. The hosted 24.04 image carries a newer git from a PPA,
+      # so the 2.43 job puts Ubuntu's own back, and fails by name if it cannot.
+      - name: git ${{ matrix.git || 'as the runner has it' }}
+        env:
+          WANT: ${{ matrix.git }}
+        run: |
+          if [ -n "$WANT" ]; then
+            sudo add-apt-repository -y -r ppa:git-core/ppa || true
+            sudo apt-get update -q
+            v="$(apt-cache madison git | awk -v want="1:${WANT}." 'index($3, want) == 1 { print $3; exit }')"
+            [ -n "$v" ] || { echo "::error::no git ${WANT} in the package index"; exit 1; }
+            sudo apt-get install -y -q --allow-downgrades "git=$v" "git-man=$v"
+          fi
+          v="$(git --version)"; echo "$v"
+          case "$v" in
+            "git version ${WANT}"*) ;;
+            *) echo "::error::expected git ${WANT}, got: $v"; exit 1 ;;
+          esac
+
+      # The engine's confinement tests run real bubblewrap, and may not skip here.
+      # Recent Ubuntu restricts unprivileged user namespaces by an AppArmor sysctl:
+      # where bubblewrap is refused, turn the restriction off for this runner (a
+      # one-job VM), and fail by name if it is still refused.
+      - name: bubblewrap works
+        run: |
+          command -v bwrap >/dev/null || sudo apt-get install -y -q bubblewrap
+          bwrap --version
+          if ! bwrap --ro-bind / / --unshare-pid --proc /proc true 2>/dev/null; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --unshare-pid --proc /proc true && echo "bubblewrap runs a command in its namespaces"
+
+      # A merge's conflict markers must not land. It reads every tracked file;
+      # a fixture that needs such a line gets an exclusion here, by path.
+      - name: no conflict markers in tracked files
+        run: |
+          if git grep -nE '^(<{7} |>{7} |\|{7} |={7}$)' -- . ; then
+            echo "::error::conflict markers in the files above"
+            exit 1
+          fi
+
+      - name: gofmt
+        run: |
+          # the list first: a failing git ls-files inside the call would leave gofmt nothing to check
+          go_files="$(git ls-files '*.go')"
+          test -n "$go_files"
+          fmt_out="$(gofmt -l $go_files)"
+          if [ -n "$fmt_out" ]; then
+            echo "gofmt needs to be run on:"
+            echo "$fmt_out"
+            exit 1
+          fi
+
+      - name: go mod tidy leaves no difference
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      - name: go build
+        run: go build ./...
+
+      - name: go vet
+        run: go vet ./...
+
+      # On this runner no test may skip: a test that would have skipped fails,
+      # saying what the machine lacks (internal/testenv). The engine's sandbox
+      # tests run nowhere else on Linux. The script tells the run as `go test`
+      # does and names any test that skipped all the same.
+      - name: go test (race, and no test may skip)
+        env:
+          WORKSPACE_TEST_NO_SKIP: "1"
+        run: .github/scripts/go-test-report.sh -race -timeout 10m ./...
+
+      # what a container image carries: a static linux/amd64 binary
+      - name: build for linux/amd64 without cgo
+        run: |
+          mkdir -p "$RUNNER_TEMP/linux-amd64"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$RUNNER_TEMP/linux-amd64/" ./...
+          ls -l "$RUNNER_TEMP/linux-amd64"
