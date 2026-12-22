@@ -188,13 +188,17 @@ type saveLeftOut struct {
 // saveResult is the answer of a save, and, beside a refusal, what the save
 // did before it was refused.
 type saveResult struct {
-	Saved       bool          `json:"saved"`
-	BranchSaved bool          `json:"branch_saved"`
-	Branch      string        `json:"branch"`
-	Head        string        `json:"head"`
-	Checkpoint  bool          `json:"checkpoint"`
-	Pushed      bool          `json:"pushed"`
-	LeftOut     []saveLeftOut `json:"left_out"`
+	Saved       bool   `json:"saved"`
+	BranchSaved bool   `json:"branch_saved"`
+	Branch      string `json:"branch"`
+	// SaveBranch is the ref the save went to where the workspace has one (its
+	// setup's save_branch), and then BranchSaved and Pushed speak of it; absent
+	// where the save went to Branch.
+	SaveBranch string        `json:"save_branch,omitempty"`
+	Head       string        `json:"head"`
+	Checkpoint bool          `json:"checkpoint"`
+	Pushed     bool          `json:"pushed"`
+	LeftOut    []saveLeftOut `json:"left_out"`
 	// LeftOutHidden is how many paths were left out that the owner hides from
 	// reading: never named, here or anywhere
 	LeftOutHidden int      `json:"left_out_hidden"`
@@ -311,7 +315,7 @@ func (d *Daemon) credentialRefusal(ref *tool.Refusal, again string) (int, any, s
 
 // saveResult is what a save did, as the route says it.
 func (d *Daemon) saveResult(res engine.SaveResult) *saveResult {
-	out := &saveResult{Saved: res.Saved, BranchSaved: res.BranchSaved, Branch: res.Branch, Head: res.Head, Checkpoint: res.Checkpoint, Pushed: res.Pushed,
+	out := &saveResult{Saved: res.Saved, BranchSaved: res.BranchSaved, Branch: res.Branch, SaveBranch: res.SaveBranch, Head: res.Head, Checkpoint: res.Checkpoint, Pushed: res.Pushed,
 		LeftOut: []saveLeftOut{}, LeftOutHidden: res.LeftOutHidden, LeftOutTotal: res.LeftOutTotal, NotSaved: []string{}}
 	for _, c := range res.LeftOut {
 		out.LeftOut = append(out.LeftOut, saveLeftOut{Path: c.Path, Change: c.Change, Why: c.Why})

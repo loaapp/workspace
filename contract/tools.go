@@ -134,10 +134,10 @@ func Workspace() tool.Def {
 				"ignored":       boolean("Whether a snapshot holds what git ignores too."),
 				"kept":          integer("How many snapshots are kept.", 0),
 			}, "on")),
-			"restored": described("Present when this workspace's tree opened at the head of a branch of its own name that the remote already had, which is what a save leaves there; absent where the branch began at a ref. "+
+			"restored": described("Present when this workspace's tree opened at the head of a branch of its own name that the remote already had, or of the ref its saves go to (which is what a save leaves there); absent where the branch began at a ref. "+
 				"It says no more than that: whether another machine did that work is not known here. What `not_restored` lists is not in the tree, whatever was there before: a command that was running is gone, and a build's output is made again.", object(props{
-				"from":         str("The branch the tree opened on, which the remote already had."),
-				"at":           str("The commit the tree opened at: the head of the remote's branch of that name."),
+				"from":         str("The branch of the remote the tree opened at, which the remote already had: the workspace's own, or the ref its saves go to."),
+				"at":           str("The commit the tree opened at: the head of that branch."),
 				"saved_at":     str("When that commit was made, RFC 3339, UTC."),
 				"not_restored": array("The classes of what a save never carries, in words: ignored files, snapshots, processes and their output, the record of answered call ids.", str("One class.")),
 			}, "from", "at", "saved_at", "not_restored")),

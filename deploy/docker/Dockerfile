@@ -1,7 +1,7 @@
 # The Workspace daemon in a Docker container (deploy/docker/README.md,
-# docs/notes/2026-12-15-report-docker-spike.md). Build from the repository's root:
-#
-#   docker build -t workspace-docker -f deploy/docker/Dockerfile .
+# docs/notes/2026-12-15-report-docker-spike.md). Build from the repository's root with
+# deploy/docker/build.sh, which stamps the daemon with the version it is built from (a build
+# without it is refused: a daemon that says "dev" is refused by a node that requires its version).
 #
 # The image's own architecture is the Docker host's (linux/arm64 on Apple
 # silicon); add --platform linux/amd64 for the other.
@@ -10,7 +10,12 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/workspace ./cmd/workspace
+ARG WORKSPACE_VERSION
+ARG WORKSPACE_COMMIT
+ARG WORKSPACE_DATE
+RUN test -n "$WORKSPACE_VERSION" -a -n "$WORKSPACE_COMMIT" -a -n "$WORKSPACE_DATE" \
+ || { echo "build with deploy/docker/build.sh: the daemon is stamped with its version (--build-arg WORKSPACE_VERSION, WORKSPACE_COMMIT, WORKSPACE_DATE from scripts/stamp.sh)" >&2; exit 1; } \
+ && CGO_ENABLED=0 go build -trimpath -ldflags "$(bash scripts/ldflags.sh "$WORKSPACE_VERSION" "$WORKSPACE_COMMIT" "$WORKSPACE_DATE")" -o /out/workspace ./cmd/workspace
 
 FROM ubuntu:24.04
 

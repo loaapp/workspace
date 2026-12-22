@@ -144,8 +144,8 @@ func build(o Options, root string, fold bool) (*Tree, error) {
 	for _, g := range append(DefaultDenyRead(), o.DenyRead...) {
 		r, err := compileDeny(g, t.fold)
 		if err != nil {
-			return nil, fault.Invalid(fmt.Sprintf("the deny_read glob %q does not parse: %v", g, err),
-				fault.FieldDetail("deny_read", "glob", g))
+			return nil, fault.Invalid("a deny_read glob does not parse: "+err.Error(),
+				fault.FieldDetail("deny_read", "glob", "a glob the engine reads"))
 		}
 		t.deny = append(t.deny, r)
 	}

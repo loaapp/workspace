@@ -906,6 +906,62 @@ func (e *Engine) commit(ctx context.Context, call Call, args json.RawMessage) (R
 		Fact: &Fact{Kind: FactCommit, Body: mustJSON(body)}, State: StateDelta{Head: h, Dirty: Yes(st.Dirty())}}, nil
 }
 
+// Checkout moves the branch the tree is on to ref (a commit, a branch, a
+// tag, a checkpoint) and puts the tree there, as the operation OpCheckout
+// does: a dirty tree is committed first as a checkpoint, a tree with a
+// protected change in it is refused, the commits the branch moves off are
+// kept under a ref, and a snapshot is refused (gitws.Git.Checkout). It is
+// done under the change lock, so that no change lands in the middle of it.
+func (e *Engine) Checkout(ctx context.Context, ref string) (gitws.CheckoutResult, error) {
+	if e.isClosed() {
+		return gitws.CheckoutResult{}, errClosed()
+	}
+	g, err := e.GitOrRefusal()
+	if err != nil {
+		return gitws.CheckoutResult{}, err
+	}
+	release, err := e.holdChange()
+	if err != nil {
+		return gitws.CheckoutResult{}, err
+	}
+	defer release()
+	// the branch the tree is on is the workspace's own, as a save requires:
+	// otherwise the move would reset another branch, or none, and a
+	// checkpoint would be made first; refused before it
+	st, err := g.Status(ctx, e.root)
+	if err != nil {
+		return gitws.CheckoutResult{}, err
+	}
+	switch {
+	case strings.HasPrefix(st.Branch, "HEAD ("):
+		return gitws.CheckoutResult{}, fault.New(gitws.CodeNoBranch, "the tree is on no branch (its head is detached), so there is no branch to move: nothing was committed or moved").WithRetryable(false)
+	case e.d.Branch != "" && st.Branch != e.d.Branch:
+		return gitws.CheckoutResult{}, fault.New(CodeCheckoutBranch, fmt.Sprintf(
+			"the tree's head is on the branch %s and this workspace's branch is %s: nothing was committed or moved, and a checkout moves the workspace's own branch only", st.Branch, e.d.Branch)).WithRetryable(false)
+	}
+	// and no process runs that would write into files the move rewrites
+	rows, err := e.d.State.ListProcesses(ctx)
+	if err != nil {
+		return gitws.CheckoutResult{}, err
+	}
+	var running []string
+	for _, r := range rows {
+		if !r.Ended() {
+			running = append(running, r.ID)
+		}
+	}
+	if len(running) > 0 {
+		return gitws.CheckoutResult{}, fault.Conflict(CodeProcessRunning, fmt.Sprintf(
+			"the branch was not moved, because %s still running and would write into the tree as it is", listOf(running))).
+			WithRetryable(false).WithDetails(fault.Detail{Code: "running", Message: "the processes running", Value: strings.Join(running, " ")})
+	}
+	return g.Checkout(ctx, e.root, e.d.Author, ref, "before checkout "+ref)
+}
+
+// CodeCheckoutBranch is a checkout of a tree whose head is on another branch
+// than the workspace's own.
+const CodeCheckoutBranch = "conflict.git_checkout_branch"
+
 func (e *Engine) checkout(ctx context.Context, call Call, args json.RawMessage) (Reply, error) {
 	var a struct {
 		Ref string `json:"ref"`
@@ -913,18 +969,7 @@ func (e *Engine) checkout(ctx context.Context, call Call, args json.RawMessage) 
 	if err := DecodeArgs(args, &a); err != nil {
 		return Reply{}, err
 	}
-	g, err := e.GitOrRefusal()
-	if err != nil {
-		return Reply{}, err
-	}
-	// a checkout rewrites the tree: under the change lock, so that no change
-	// lands in the middle of it (change.go)
-	release, err := e.holdChange()
-	if err != nil {
-		return Reply{}, err
-	}
-	defer release()
-	res, err := g.Checkout(ctx, e.root, e.d.Author, a.Ref, "before checkout "+a.Ref)
+	res, err := e.Checkout(ctx, a.Ref)
 	if err != nil {
 		return Reply{}, err
 	}

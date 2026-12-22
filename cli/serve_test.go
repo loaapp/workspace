@@ -128,13 +128,13 @@ func TestServeFromATokenToAStop(t *testing.T) {
 	// the daemon exposes no secret to its commands (`env` is literals), and
 	// the run is given none: SecretsAreRedacted is skipped, saying so
 	noSecret := "skip  SecretsAreRedacted: workspace reports no secret exposed to commands, and the run was given no test secret to look for"
-	if code != cli.ExitOK || !strings.Contains(stdout, "19 passed, 0 failed, 9 skipped") || !strings.Contains(stdout, noSecret) ||
+	if code != cli.ExitOK || !strings.Contains(stdout, "19 passed, 0 failed, 10 skipped") || !strings.Contains(stdout, noSecret) ||
 		!strings.Contains(stdout, "skip  CommitsAreMade: it leaves two commits in the workspace's repository; run it where that is wanted (--commit)") {
 		t.Fatalf("exit %d\n%s\n%s", code, stdout, stderr)
 	}
 	// where the owner says the run may commit, every check runs but that one
 	code, stdout, stderr = run(t, "conformance", "--endpoint", endpoint, "--token-file", tokenFile, "--commit")
-	if code != cli.ExitOK || !strings.Contains(stdout, "21 passed, 0 failed, 7 skipped") || !strings.Contains(stdout, noSecret) {
+	if code != cli.ExitOK || !strings.Contains(stdout, "22 passed, 0 failed, 7 skipped") || !strings.Contains(stdout, noSecret) {
 		t.Fatalf("exit %d\n%s\n%s", code, stdout, stderr)
 	}
 	if strings.Contains(stdout, "left behind") {

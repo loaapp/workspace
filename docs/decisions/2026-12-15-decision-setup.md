@@ -64,6 +64,20 @@ and `workspace` says `restored` (§6.1).
 - Not capped, and said: `allow` widens egress and the image cannot cap it; the remote's host is the
   token holder's word; a clone is bounded by time and not by `quota_bytes`.
 
+## 1b. Changed after the first embedder's use: a policy that only tightens
+
+- `deny_read` and `protect` left the list of what a spec may not name and became parts of the
+  spec: an embedder that opens a workspace with hidden paths could not send them, and had to
+  refuse the workspace. The rule that kept them out was that what a spec could unhide it could
+  steal; the spec now **adds** to the configuration's lists and has no way to take an entry away,
+  so the rule holds. They are part of the spec's identity (sorted and made once each before they
+  are compared or recorded) and are in force from the engine's first moment.
+- The status says the policy's shape (counts of entries, the configuration's and the spec's) and
+  never a pattern or a name.
+- A `check` is not part of the spec. The engine's per-language check (`Policy.Check`) is not run
+  by the tools of `workspace/1`, and the toolset refuses to build over a policy that sets it, so
+  a spec that carried one would fail after the clone. A call brings its own `check` (§6.3).
+
 ## 2. Why one call is idempotent as it is
 
 A control call can be lost or sent twice, and a host can be restarted at any point. So the

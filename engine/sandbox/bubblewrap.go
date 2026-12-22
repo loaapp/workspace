@@ -81,7 +81,11 @@ func (s bubblewrap) Prepare(p Policy) (*Run, error) {
 		}
 		args = append(args, "--bind", r.Network.Ports, r.Network.Ports)
 	}
-	for _, pth := range existing(r.Root, protectedRules(r.Protected), r.Fold) {
+	prules, err := protectedRules(r.Protected)
+	if err != nil {
+		return nil, invalid(err.Error())
+	}
+	for _, pth := range existing(r.Root, prules, r.Fold) {
 		args = append(args, "--ro-bind", pth, pth)
 	}
 	deny, err := denyRules(r.DenyRead)

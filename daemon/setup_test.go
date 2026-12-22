@@ -495,7 +495,7 @@ func TestADifferentSetupAfterPlacementIsRefused(t *testing.T) {
 func TestASpecCannotSetTheConfinement(t *testing.T) {
 	s := newSetupPlace(t, nil, nil, "")
 	r := s.start(t)
-	for _, key := range []string{"sandbox", "listen", "data", "root", "hide", "protect", "deny_read", "held_commands", "secrets", "platform", "setup", "git", "env", "path", "snapshots"} {
+	for _, key := range []string{"sandbox", "listen", "data", "root", "hide", "held_commands", "secrets", "platform", "setup", "git", "env", "path", "snapshots"} {
 		a := r.put(t, s.spec(func(m map[string]any) { m[key] = "do-not-echo-this-value" }))
 		assert.Equal(t, http.StatusBadRequest, a.status, "%s: %s", key, a.text)
 		ref := refused(t, a, "req.invalid.params")
@@ -1548,8 +1548,13 @@ func stubbed(t *testing.T, script string, env ...string) (out string, calls stri
 func TestTheStartScriptsRefuseWhatFirstCallWouldIgnore(t *testing.T) {
 	hash := strings.Repeat("a", 64)
 	for _, script := range []string{"../deploy/docker/start.sh", "../deploy/agentcore/start.sh"} {
-		for _, name := range []string{"WORKSPACE_REMOTE", "WORKSPACE_BRANCH", "WORKSPACE_GIT_SECRET"} {
-			out, calls, _, err := stubbed(t, script, "WORKSPACE_SETUP=first_call", "WORKSPACE_TOKEN_HASH="+hash, "AWS_REGION=nowhere-1", name+"=made-up")
+		names := []string{"WORKSPACE_REMOTE", "WORKSPACE_BRANCH", "WORKSPACE_GIT_SECRET"}
+		if strings.Contains(script, "agentcore") {
+			// the image reads no secret now: the name of one is refused too
+			names = append(names, "WORKSPACE_TOKEN_HASH_SECRET")
+		}
+		for _, name := range names {
+			out, calls, _, err := stubbed(t, script, "WORKSPACE_SETUP=first_call", "WORKSPACE_TOKEN_HASH="+hash, name+"=made-up")
 			require.Error(t, err, "%s %s: %s", script, name, out)
 			assert.Contains(t, out, name+" is set", "%s %s: %s", script, name, out)
 			assert.NotContains(t, calls, "workspace serve", "%s %s: the daemon was not started", script, name)
@@ -1565,20 +1570,15 @@ func TestTheStartScriptsPlaceNothingUnderFirstCall(t *testing.T) {
 		"../deploy/docker/start.sh":    "etc/workspace/workspace.setup.yaml",
 		"../deploy/agentcore/start.sh": "etc/workspace/config/workspace.setup.yaml",
 	} {
-		env := []string{"WORKSPACE_SETUP=first_call", "AWS_REGION=nowhere-1"}
-		if strings.Contains(script, "docker") {
-			env = append(env, "WORKSPACE_TOKEN_HASH="+hash)
-		}
+		env := []string{"WORKSPACE_SETUP=first_call", "WORKSPACE_TOKEN_HASH=" + hash}
 		out, calls, root, err := stubbed(t, script, env...)
 		require.NoError(t, err, "%s: %s", script, out)
 		assert.Contains(t, calls, "workspace serve --config "+filepath.Join(root, cfg), "%s: %s", script, calls)
 		assert.NotContains(t, calls, "git ", "%s: nothing is cloned", script)
 		assert.NotContains(t, calls, "clone", script)
-		if strings.Contains(script, "docker") {
-			got, rerr := os.ReadFile(filepath.Join(root, "var/lib/workspace/token.sha256"))
-			require.NoError(t, rerr)
-			assert.Equal(t, hash, strings.TrimSpace(string(got)))
-		}
+		got, rerr := os.ReadFile(filepath.Join(root, "var/lib/workspace/token.sha256"))
+		require.NoError(t, rerr)
+		assert.Equal(t, hash, strings.TrimSpace(string(got)))
 		_, serr := os.Stat(filepath.Join(root, "srv/workspace/app/.git"))
 		assert.True(t, os.IsNotExist(serr), "%s: no repository is made", script)
 	}
@@ -2128,16 +2128,34 @@ func TestAMarkerFromAnotherPlacementIsNotEmptied(t *testing.T) {
 	require.NoError(t, r2.stop())
 }
 
-// The AgentCore script puts the token's hash from its secret in place, and the
-// first call's spec is what places the workspace.
-func TestTheAgentCoreScriptPutsTheTokenHashFromItsSecretInPlace(t *testing.T) {
-	out, calls, root, err := stubbed(t, "../deploy/agentcore/start.sh", "WORKSPACE_SETUP=first_call", "AWS_REGION=nowhere-1", "WORKSPACE_TOKEN_HASH_SECRET=a-secret", "AWS_STUB_OUT=aGVsbG8=")
+// The AgentCore script takes the token's hash from the runtime's variable and
+// nothing from a cloud service, refuses a hash that is not one, and stops where a
+// step fails; the daemon it starts is given an empty environment.
+func TestTheAgentCoreScriptTakesTheTokenHashFromItsVariableAndStopsWhereAStepFails(t *testing.T) {
+	hash := strings.Repeat("c", 64)
+	out, calls, root, err := stubbed(t, "../deploy/agentcore/start.sh", "WORKSPACE_SETUP=first_call", "WORKSPACE_TOKEN_HASH="+hash, "AWS_SECRET_ACCESS_KEY=made-up")
 	require.NoError(t, err, out)
 	got, rerr := os.ReadFile(filepath.Join(root, "var/lib/workspace/token.sha256"))
 	require.NoError(t, rerr)
-	assert.Equal(t, "hello", strings.TrimSpace(string(got)))
+	assert.Equal(t, hash, strings.TrimSpace(string(got)))
+	assert.NotContains(t, calls, "aws ", "no cloud client is called")
 	assert.Contains(t, calls, "workspace serve --config "+filepath.Join(root, "etc/workspace/config/workspace.setup.yaml"))
 	assert.NotContains(t, calls, "clone")
+	assert.NotContains(t, out, hash, "the hash is not printed")
+
+	for name, env := range map[string][]string{
+		"no hash":       {"WORKSPACE_SETUP=first_call"},
+		"a short hash":  {"WORKSPACE_TOKEN_HASH=abc"},
+		"not lowercase": {"WORKSPACE_TOKEN_HASH=" + strings.Repeat("A", 64)},
+		"not hex":       {"WORKSPACE_TOKEN_HASH=" + strings.Repeat("g", 64)},
+	} {
+		out, calls, _, err := stubbed(t, "../deploy/agentcore/start.sh", env...)
+		require.Error(t, err, "%s: %s", name, out)
+		assert.Contains(t, out, "WORKSPACE_TOKEN_HASH", name)
+		assert.NotContains(t, calls, "workspace serve", "%s: the daemon was not started", name)
+	}
+	out, _, _, err = stubbed(t, "../deploy/agentcore/start.sh", "WORKSPACE_SETUP=sometimes", "WORKSPACE_TOKEN_HASH="+hash)
+	require.Error(t, err, out)
 }
 
 // ---- the fourth review ------------------------------------------------------------------------

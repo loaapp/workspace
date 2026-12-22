@@ -147,6 +147,35 @@ func TestACallersCredentialIsUsedByGitWhenGitAsks(t *testing.T) {
 	require.NoError(t, stop())
 }
 
+// The plan of a push reads the remote with the push's credential, the
+// caller's with the call, and sends nothing: the remote's branch is made by
+// no call of it, and the credential is in no answer.
+func TestAPushPlanIsReadWithTheCallersCredentialAndSendsNothing(t *testing.T) {
+	c := newCallerPlace(t, false, "")
+	session, stop := c.connect(t)
+	out, refused := calledMeta(t, session, "write", map[string]any{"path": "mine.go", "content": "package calc\n"}, nil)
+	require.False(t, refused, out)
+	out, refused = calledMeta(t, session, "git_commit", map[string]any{"message": "Add mine"}, nil)
+	require.False(t, refused, out)
+
+	out, refused = calledMeta(t, session, "git_push_plan", nil, nil)
+	require.True(t, refused, "the remote asks and the call carries none: %s", out)
+	assert.Contains(t, out, "needs.credential")
+
+	secret := "echo-me-not-" + enginetest.MadeUpToken
+	remoteBefore := enginetest.Git(t, c.bare, "rev-parse", "refs/heads/main")
+	out, refused = calledMeta(t, session, "git_push_plan", nil, c.grant(func(m map[string]any) { m["token"] = enginetest.MadeUpToken }))
+	require.False(t, refused, out)
+	assert.Contains(t, out, "Add mine")
+	assert.Contains(t, out, "would_push")
+	assert.NotContains(t, out, enginetest.MadeUpToken)
+	assert.NotContains(t, out, secret)
+	assert.Positive(t, c.server.Credentialed(), "the remote asked, and was answered")
+	assert.Equal(t, remoteBefore, enginetest.Git(t, c.bare, "rev-parse", "refs/heads/main"), "nothing was pushed")
+	assert.NotEqual(t, remoteBefore, enginetest.Git(t, c.root, "rev-parse", "HEAD"), "there was something to push")
+	require.NoError(t, stop())
+}
+
 // A remote that gives anyone what it holds never asks, and so is sent
 // nothing, however good the credential on the call.
 func TestACredentialOfferedToARemoteThatDoesNotAskIsNeverSent(t *testing.T) {
@@ -198,10 +227,11 @@ func TestACredentialForAnotherRemoteOrOperationIsRefused(t *testing.T) {
 		change func(map[string]any)
 		field  string
 	}{
-		"another remote":          {"git_fetch", func(m map[string]any) { m["remote"] = "https://other.invalid/app.git" }, "remote"},
-		"the remote with a path":  {"git_fetch", func(m map[string]any) { m["remote"] = c.server.URL + "/more" }, "remote"},
-		"a push-only credential":  {"git_fetch", func(m map[string]any) { m["operations"] = []any{"git_push"} }, "operations"},
-		"a fetch-only credential": {"git_push", func(m map[string]any) { m["operations"] = []any{"git_fetch"} }, "operations"},
+		"another remote":                           {"git_fetch", func(m map[string]any) { m["remote"] = "https://other.invalid/app.git" }, "remote"},
+		"the remote with a path":                   {"git_fetch", func(m map[string]any) { m["remote"] = c.server.URL + "/more" }, "remote"},
+		"a push-only credential":                   {"git_fetch", func(m map[string]any) { m["operations"] = []any{"git_push"} }, "operations"},
+		"a fetch-only credential":                  {"git_push", func(m map[string]any) { m["operations"] = []any{"git_fetch"} }, "operations"},
+		"a fetch-only one, for the plan of a push": {"git_push_plan", func(m map[string]any) { m["operations"] = []any{"git_fetch"} }, "operations"},
 	} {
 		out, refused := calledMeta(t, session, tc.tool, nil, c.grant(tc.change))
 		require.True(t, refused, "%s: %s", name, out)
@@ -272,7 +302,7 @@ func TestACredentialOnAToolThatCannotUseItIsRefusedWithoutEchoingIt(t *testing.T
 	listed := listedTools(t, session)
 	require.Greater(t, len(listed), 10)
 	for _, def := range listed {
-		if def.Name == "git_fetch" || def.Name == "git_push" {
+		if def.Name == "git_fetch" || def.Name == "git_push" || def.Name == "git_push_plan" {
 			continue
 		}
 		out, refused := calledMeta(t, session, def.Name, nil, meta)

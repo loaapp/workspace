@@ -111,7 +111,7 @@ func TestTheToolsAreListedWhole(t *testing.T) {
 		assert.NotNil(t, d.Input, d.Name)
 		assert.NotNil(t, d.Output, d.Name)
 	}
-	assert.Equal(t, []string{"change", "edit", "git_commit", "git_diff", "git_log", "git_status", "glob", "grep", "list", "outline", "patch", "process_kill", "process_list", "process_output", "process_wait", "read", "shell", "stat", "workspace", "write"}, names)
+	assert.Equal(t, []string{"change", "edit", "git_commit", "git_diff", "git_log", "git_reset", "git_status", "glob", "grep", "list", "outline", "patch", "process_kill", "process_list", "process_output", "process_wait", "read", "shell", "stat", "workspace", "write"}, names)
 
 	// a tool that cannot work is not listed: where no confinement is
 	// available and the owner did not choose none, there are no commands
@@ -120,7 +120,7 @@ func TestTheToolsAreListedWhole(t *testing.T) {
 	for _, d := range bare.reg.Defs() {
 		names = append(names, d.Name)
 	}
-	assert.Equal(t, []string{"change", "edit", "git_commit", "git_diff", "git_log", "git_status", "glob", "grep", "list", "outline", "patch", "read", "stat", "workspace", "write"}, names)
+	assert.Equal(t, []string{"change", "edit", "git_commit", "git_diff", "git_log", "git_reset", "git_status", "glob", "grep", "list", "outline", "patch", "read", "stat", "workspace", "write"}, names)
 	w := bare.ok(t, "workspace", nil)
 	assert.NotContains(t, w, "drops_output", "said only by a server that lists shell")
 	assert.NotContains(t, bare.reg.Defs()[0].Description, "with shell", "and no description names a tool that is not there")
@@ -159,7 +159,7 @@ func TestWorkspaceSaysWhatIsTrueHere(t *testing.T) {
 	assert.Equal(t, true, w["receipts"], "every engine keeps a receipt of each change")
 	assert.Equal(t, true, w["checks"], "a change may carry a check where shell is listed")
 	assert.Equal(t, map[string]any{"on": false}, w["file_snapshots"])
-	assert.Equal(t, []any{"change", "edit", "git_commit", "git_diff", "git_log", "git_status", "glob", "grep", "list", "outline", "patch", "process_kill", "process_list", "process_output", "process_wait", "read", "shell", "stat", "workspace", "write"}, w["tools"])
+	assert.Equal(t, []any{"change", "edit", "git_commit", "git_diff", "git_log", "git_reset", "git_status", "glob", "grep", "list", "outline", "patch", "process_kill", "process_list", "process_output", "process_wait", "read", "shell", "stat", "workspace", "write"}, w["tools"])
 	assert.Equal(t, false, w["drops_output"], "a process past the output ceiling is killed here, and that is said")
 	lim := w["limits"].(map[string]any)
 	assert.Equal(t, float64(64<<10), lim["text_bytes"])
@@ -381,9 +381,9 @@ func TestTheCheckerHoldsTheTools(t *testing.T) {
 	assert.Contains(t, enginetest.Git(t, f.sp.Root, "log", "-2", "--format=%s"), "conformance: remove the run's file", "and two commits, as it said it would")
 	assert.Equal(t, conformance.Passed, status["ChangesSayWhatIsKept"], "write and edit keep to what workspace says of them")
 	assert.Equal(t, []string{"dropped output"}, report.Without, "what this server leaves out is reported as not offered, and is no pass")
-	assert.Equal(t, []string{"change", "edit", "file_snapshots", "git_commit", "git_diff", "git_log", "git_status", "glob", "grep", "list", "outline", "patch", "process_kill", "process_list", "process_output", "process_wait", "read", "restore_files", "shell", "stat", "workspace", "write"}, report.Tools)
-	assert.Equal(t, []string{"download", "git_fetch", "git_push", "git_reset", "upload"}, report.NotOffered,
-		"twenty-two are listed; the five that are not are said")
+	assert.Equal(t, []string{"change", "edit", "file_snapshots", "git_commit", "git_diff", "git_log", "git_reset", "git_status", "glob", "grep", "list", "outline", "patch", "process_kill", "process_list", "process_output", "process_wait", "read", "restore_files", "shell", "stat", "workspace", "write"}, report.Tools)
+	assert.Equal(t, []string{"download", "git_fetch", "git_push", "git_push_plan", "upload"}, report.NotOffered,
+		"twenty-three are listed; the five that are not are said")
 }
 
 // noneSkipped fails a run of the checker that skipped a check against a
@@ -628,6 +628,10 @@ func TestTheScenariosCatchAToolThatIsWrong(t *testing.T) {
 			func(m map[string]any) { m["insertions"] = 0 }},
 		{"git_commit says nothing was committed", "git_commit", "CommitsAreMade", "expected a commit", false,
 			func(m map[string]any) { m["committed"] = false }},
+		{"git_reset says the branch is where it was", "git_reset", "ResetsMoveTheBranch", "expected head=", false,
+			func(m map[string]any) { m["head"] = m["previous"] }},
+		{"git_reset leaves nothing to come back to", "git_reset", "ResetsMoveTheBranch", "names no ref that keeps it", false,
+			func(m map[string]any) { delete(m, "saved") }},
 		{"change says a move as the path it left alone", "change", "ChangesLandWhole", "expected each path, sorted, with its kind and its versions", false,
 			func(m map[string]any) {
 				var kept []any
@@ -665,7 +669,11 @@ func TestTheScenariosCatchAToolThatIsWrong(t *testing.T) {
 					said += strings.Join(ch.Failures, "\n")
 				}
 			}
-			assert.Equal(t, []string{c.check}, failed, said)
+			want := []string{c.check}
+			if c.lie == "git_commit says nothing was committed" {
+				want = append(want, "ResetsMoveTheBranch") // it makes a commit too
+			}
+			assert.Equal(t, want, failed, said)
 			assert.Contains(t, said, c.says)
 		})
 	}

@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -28,6 +30,61 @@ type busyState struct {
 	// since is when the status last changed, as the daemon's clock saw it:
 	// at the start, or at the ping that found a different one.
 	since time.Time
+	// lastCall is when the last tool call ended, by the daemon's clock, and
+	// called says there was one: the grace after it is busy time.
+	lastCall time.Time
+	called   bool
+}
+
+// callEnded notes that a tool call has just ended, for the grace after it.
+func (d *Daemon) callEnded() {
+	now := d.deps.Clock.Now()
+	d.busy.mu.Lock()
+	d.busy.lastCall, d.busy.called = now, true
+	d.busy.mu.Unlock()
+}
+
+// inGrace says a tool call ended less than the grace ago.
+func (d *Daemon) inGrace() bool {
+	grace := d.cfg.Grace()
+	if grace <= 0 {
+		return false
+	}
+	now := d.deps.Clock.Now()
+	d.busy.mu.Lock()
+	defer d.busy.mu.Unlock()
+	return d.busy.called && now.Sub(d.busy.lastCall) < grace
+}
+
+// The reasons the daemon is busy, in the order they are asked. They are for
+// tests and never leave the daemon: a ping says HealthyBusy and not why.
+const (
+	busyCall    = "call"    // a call is in flight in the handler (a tool call or a control route that is a POST, the save)
+	busyProcess = "process" // a background process runs
+	busyPlacing = "placing" // the workspace is being placed or proved
+	busyGrace   = "grace"   // a tool call ended less than the grace ago
+)
+
+// busyReason is the one place that decides whether the daemon has work that
+// should keep its session: the reason, or "" when it is idle. A host that
+// ends a session it finds idle must not end one that is working, so the
+// answer errs toward busy.
+func (d *Daemon) busyReason() string {
+	// no engine is built while the workspace is being placed: that is work
+	// too
+	if d.busy.calls.Load() > 0 {
+		return busyCall
+	}
+	if e := d.eng(); e != nil && e.Running() > 0 {
+		return busyProcess
+	}
+	if d.setup.working() {
+		return busyPlacing
+	}
+	if d.inGrace() {
+		return busyGrace
+	}
+	return ""
 }
 
 // ping answers GET /ping without the token: Healthy, or HealthyBusy while a
@@ -37,9 +94,7 @@ type busyState struct {
 // not recorded, for a host pings often.
 func (d *Daemon) ping(w http.ResponseWriter, r *http.Request) {
 	status := statusHealthy
-	// no engine is built while the workspace is being placed: that is work
-	// too, and a host that ends a session for idleness must not end it
-	if e := d.eng(); d.busy.calls.Load() > 0 || d.setup.working() || (e != nil && e.Running() > 0) {
+	if d.busyReason() != "" {
 		status = statusBusy
 	}
 	b := &d.busy
@@ -63,4 +118,39 @@ func (d *Daemon) ping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(body)
+}
+
+// startsGrace says the request is a tool call (tools/call, alone or in a
+// batch) and so starts the grace when it ends. Connecting, listing the tools
+// and a notification are not. It reads the body, which is put back for the
+// MCP server, and a body it cannot read or understand is not a tool call.
+func (d *Daemon) startsGrace(r *http.Request) bool {
+	if r.Method != http.MethodPost || d.cfg.Grace() <= 0 || r.Body == nil {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(raw), r.Body), r.Body}
+	if err != nil || len(raw) > maxBody {
+		return false
+	}
+	var one struct {
+		Method string `json:"method"`
+	}
+	if json.Unmarshal(raw, &one) == nil {
+		return one.Method == "tools/call"
+	}
+	var batch []struct {
+		Method string `json:"method"`
+	}
+	if json.Unmarshal(raw, &batch) == nil {
+		for _, m := range batch {
+			if m.Method == "tools/call" {
+				return true
+			}
+		}
+	}
+	return false
 }

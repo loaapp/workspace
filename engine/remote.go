@@ -140,20 +140,66 @@ func (e *Engine) Fetch(ctx context.Context) (gitws.Fetched, error) {
 }
 
 // PushBranch pushes the branch the tree is on to the branch of the same
-// name on the remote, and nothing else. It never forces.
+// name on the remote, and nothing else. It never forces. Where the workspace
+// has a save branch (Config.SaveBranch) a push that succeeded also moves that
+// ref to the pushed commit: see PushBranchAndSaveRef.
 func (e *Engine) PushBranch(ctx context.Context) (gitws.Pushed, error) {
+	got, _, err := e.PushBranchAndSaveRef(ctx)
+	return got, err
+}
+
+// SaveRefMove is what a push did to the ref the workspace's saves go to
+// (Config.SaveBranch). Branch is "" where the workspace has none.
+type SaveRefMove struct {
+	Branch string
+	// Moved says the ref is at the pushed commit now by this push; where it
+	// was there already it is neither moved nor left alone.
+	Moved bool
+	// LeftAlone says why the ref was not moved ("" where it was moved or was
+	// there already): it had diverged from the pushed commit, or the push to it
+	// could not be made. The push itself succeeded either way.
+	LeftAlone string
+}
+
+// PushBranchAndSaveRef is PushBranch, and says what it did to the save ref.
+// Where the workspace has a save branch, a push that succeeded moves that ref
+// to the pushed commit, by a fast-forward through the same gated push and with
+// the same guards, never forced, so that a rebuild that begins from the save
+// ref never begins from a tree older than an approved push. A save ref that
+// has diverged from the pushed commit, which a save does not make, is left
+// alone and the push still succeeded: the outcome says so.
+func (e *Engine) PushBranchAndSaveRef(ctx context.Context) (gitws.Pushed, SaveRefMove, error) {
+	var out SaveRefMove
 	if !e.MayPush() {
-		return gitws.Pushed{}, fault.New(CodeNoRemote, "this workspace may not push: it was given no remote, no credential, or no leave to push").WithRetryable(false)
+		return gitws.Pushed{}, out, fault.New(CodeNoRemote, "this workspace may not push: it was given no remote, no credential, or no leave to push").WithRetryable(false)
 	}
 	g, err := e.GitOrRefusal()
 	if err != nil {
-		return gitws.Pushed{}, err
+		return gitws.Pushed{}, out, err
 	}
 	ctx = gitws.WithOperation(ctx, gitws.OperationPush)
 	if err := e.remoteReady(ctx); err != nil {
-		return gitws.Pushed{}, err
+		return gitws.Pushed{}, out, err
 	}
-	return g.PushTo(ctx, e.root, e.d.Remote.gitws())
+	got, err := g.PushTo(ctx, e.root, e.d.Remote.gitws())
+	if err != nil || e.d.SaveBranch == "" {
+		return got, out, err
+	}
+	out.Branch = e.d.SaveBranch
+	again, serr := g.PushToBranch(ctx, e.root, e.d.Remote.gitws(), e.d.SaveBranch)
+	switch {
+	case serr == nil:
+		out.Moved = !again.UpToDate
+	case fault.HasCode(serr, gitws.CodePushRejected) || fault.HasCode(serr, gitws.CodePush):
+		out.LeftAlone = "the save ref has diverged from the pushed commit: it is not an ancestor of it, and a push never forces"
+	default:
+		code := "an error"
+		if e := fault.As(serr); e != nil {
+			code = e.Code
+		}
+		out.LeftAlone = "the save ref could not be moved: " + code
+	}
+	return got, out, nil
 }
 
 // PushBranchPlan is the plan of PushBranch (gitws.PushPlan): what it would

@@ -30,7 +30,7 @@ credential made for the remote), then `GET /control/status?wait=25s` until it sa
 From the repository's root:
 
 ```
-docker build -t workspace-docker -f deploy/docker/Dockerfile .
+deploy/docker/build.sh workspace-docker       # stamps the daemon with this checkout's version (--release: a tag's tree only)
 
 TOKEN=wst_$(openssl rand -hex 24)          # keep it; the container holds only its hash
 docker volume create workspace-tree; docker volume create workspace-data
@@ -45,7 +45,8 @@ docker logs workspace            # "the confinement holds", then "serving ... pl
 ```
 
 On Linux `shasum` may be `sha256sum`. The image's architecture is the Docker host's; add
-`--platform linux/amd64` to build the other.
+`--platform linux/amd64` to build the other. The build refuses to run without the version (a daemon that says `dev` is
+refused by a node that requires the Workspace version it links), which is why it is built by the script and not by `docker build`.
 
 What each flag is for:
 

@@ -142,11 +142,11 @@ func Retry(code string) string {
 	return tool.RetryNo
 }
 
-// Tools are the names of the contract's twenty-seven tools (§6), sorted. A
+// Tools are the names of the contract's twenty-eight tools (§6), sorted. A
 // server may list fewer (§10a); a tool it lists under one of these names is
 // held to the contract.
 func Tools() []string {
-	return []string{"change", "download", "edit", "file_snapshots", "git_commit", "git_diff", "git_fetch", "git_log", "git_push", "git_reset", "git_status",
+	return []string{"change", "download", "edit", "file_snapshots", "git_commit", "git_diff", "git_fetch", "git_log", "git_push", "git_push_plan", "git_reset", "git_status",
 		"glob", "grep", "list", "outline", "patch", "process_kill", "process_list", "process_output", "process_wait", "read", "restore_files", "shell",
 		"stat", "upload", "workspace", "write"}
 }
@@ -174,7 +174,7 @@ var defs = map[string]func() tool.Def{
 	ToolWorkspace: Workspace, ToolStat: Stat, ToolRead: Read, ToolList: List, ToolGlob: Glob, ToolGrep: Grep, ToolOutline: Outline,
 	ToolWrite: Write, ToolEdit: Edit, ToolPatch: Patch, ToolChange: Change, ToolShell: Shell, ToolProcessList: ProcessList, ToolProcessOutput: ProcessOutput,
 	ToolProcessWait: ProcessWait, ToolProcessKill: ProcessKill, ToolGitStatus: GitStatus, ToolGitDiff: GitDiff, ToolGitLog: GitLog,
-	ToolGitCommit: GitCommit, ToolGitFetch: GitFetch, ToolGitPush: GitPush, ToolFileSnapshots: FileSnapshots, ToolRestoreFiles: RestoreFiles,
+	ToolGitCommit: GitCommit, ToolGitReset: GitReset, ToolGitFetch: GitFetch, ToolGitPush: GitPush, ToolGitPushPlan: GitPushPlan, ToolFileSnapshots: FileSnapshots, ToolRestoreFiles: RestoreFiles,
 }
 
 // Unbuilt are the contract's tools that no server of this repository
@@ -183,9 +183,8 @@ var defs = map[string]func() tool.Def{
 // conformance checker reports each as not offered.
 func Unbuilt() map[string]string {
 	return map[string]string{
-		"download":  "a link maker, which an embedder supplies",
-		"upload":    "a link maker, which an embedder supplies",
-		"git_reset": "not in the baseline yet: it waits on the decision whether git in the shell replaces it",
+		"download": "a link maker, which an embedder supplies",
+		"upload":   "a link maker, which an embedder supplies",
 	}
 }
 

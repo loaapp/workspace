@@ -194,7 +194,7 @@ func TestTheDaemonKeepsOnlyTheTokensHash(t *testing.T) {
 func TestTheDaemonServesOnlyCallersWithItsToken(t *testing.T) {
 	p := newPlace(t)
 	d, token := p.start(t)
-	assert.Len(t, d.Tools(), 22, "the eighteen, patch, change, and the two of snapshots, which are on unless turned off")
+	assert.Len(t, d.Tools(), 23, "the nineteen, patch, change, and the two of snapshots, which are on unless turned off")
 	srv := httptest.NewServer(d.Handler())
 	defer srv.Close()
 
@@ -266,7 +266,7 @@ func TestTheDaemonServesOnlyCallersWithItsToken(t *testing.T) {
 		}
 		assert.Equal(t, conformance.Passed, c.Status, "%s: %s %v", c.Name, c.Reason, c.Failures)
 	}
-	assert.Len(t, report.Tools, 22)
+	assert.Len(t, report.Tools, 23)
 	for name := range contract.Unbuilt() {
 		assert.NotContains(t, report.Tools, name, "a tool the contract says is not built is not listed (rule 1.2)")
 	}

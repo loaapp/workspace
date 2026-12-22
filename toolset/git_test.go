@@ -14,9 +14,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/loaapp/workspace/engine"
 	"github.com/loaapp/workspace/engine/enginetest"
+	"github.com/loaapp/workspace/engine/gitws"
 	"github.com/loaapp/workspace/mcp"
 	"github.com/loaapp/workspace/tool"
+	"github.com/loaapp/workspace/toolset"
 )
 
 // `git_status` says where the repository stands and what differs, and
@@ -226,4 +229,281 @@ func TestACommitSentTwiceIsMadeOnce(t *testing.T) {
 	assert.True(t, second.Repeated())
 	assert.False(t, first.Repeated())
 	assert.Len(t, f.ok(t, "git_log", nil)["commits"], 2, "one commit was made")
+}
+
+// `git_reset` moves the branch the tree is on to a commit and puts the tree
+// there; it switches nothing. The commits the branch moves off are kept under
+// a ref of the repository's own, so none becomes unreachable.
+func TestGitResetMovesTheBranchAndKeepsWhatItLeft(t *testing.T) {
+	f := newFixture(t, nil)
+	base := f.sp.Placed.Head
+	f.write(t, "a.txt", "a\n")
+	made := f.ok(t, "git_commit", map[string]any{"message": "Add a"})["commit"].(string)
+
+	reset := f.ok(t, "git_reset", map[string]any{"ref": base})
+	assert.Equal(t, map[string]any{"repo": ".", "branch": f.sp.Branch, "head": base, "previous": made, "dirty": false,
+		"saved": "refs/workspace/saved/" + f.sp.Branch + "/" + made[:12]}, reset)
+	assert.Equal(t, base, enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD"))
+	assert.Equal(t, f.sp.Branch, enginetest.Git(t, f.sp.Root, "rev-parse", "--abbrev-ref", "HEAD"), "the same branch: only where it points moved")
+	assert.NoFileExists(t, filepath.Join(f.sp.Root, "a.txt"))
+	assert.Equal(t, made, enginetest.Git(t, f.sp.Root, "rev-parse", reset["saved"].(string)), "the commit that was left is kept")
+	assert.Equal(t, base, f.ok(t, "git_status", nil)["head"])
+
+	// forward again, to a commit the branch has left: nothing is left by it
+	fwd := f.ok(t, "git_reset", map[string]any{"ref": made})
+	assert.Equal(t, made, fwd["head"])
+	assert.Equal(t, base, fwd["previous"])
+	assert.NotContains(t, fwd, "saved", "the branch moved to a descendant of where it was")
+	assert.NotContains(t, fwd, "checkpoint")
+	assert.FileExists(t, filepath.Join(f.sp.Root, "a.txt"))
+
+	// a branch or a tag the repository has is a ref as well, and the head itself
+	enginetest.Git(t, f.sp.Root, "tag", "start", base)
+	assert.Equal(t, base, f.ok(t, "git_reset", map[string]any{"ref": "start"})["head"])
+	same := f.ok(t, "git_reset", map[string]any{"ref": "HEAD"})
+	assert.Equal(t, base, same["head"])
+	assert.Equal(t, base, same["previous"])
+	assert.NotContains(t, same, "saved")
+}
+
+// The work a tree holds that no commit has is committed first, as a
+// checkpoint, and then kept with the commits the branch moves off: a reset
+// loses nothing.
+func TestGitResetKeepsTheWorkOfADirtyTreeAsACheckpoint(t *testing.T) {
+	f := newFixture(t, nil)
+	base := f.sp.Placed.Head
+	f.write(t, "a.txt", "work in the tree\n")
+	got := f.ok(t, "git_reset", map[string]any{"ref": base})
+	require.Contains(t, got, "checkpoint")
+	checkpoint := got["checkpoint"].(string)
+	assert.Equal(t, base, got["head"])
+	assert.Equal(t, base, got["previous"], "previous is the head the call found, the checkpoint apart")
+	assert.NotEmpty(t, got["saved"], "the checkpoint is not reachable from the branch any more")
+	assert.Equal(t, false, got["dirty"])
+	assert.NoFileExists(t, filepath.Join(f.sp.Root, "a.txt"))
+	assert.Equal(t, "work in the tree", strings.TrimSpace(enginetest.Git(t, f.sp.Root, "show", checkpoint+":a.txt")), "the work is in the checkpoint")
+	assert.Equal(t, checkpoint, enginetest.Git(t, f.sp.Root, "rev-parse", got["saved"].(string)))
+}
+
+// A path the owner hides that is in the tree is not the checkout's to
+// destroy or to carry: it stays, the call is answered, and `dirty` says the
+// tree still differs, naming nothing.
+func TestGitResetLeavesAHiddenFileAloneAndNamesNone(t *testing.T) {
+	f := newFixture(t, nil)
+	f.write(t, "customers-made-up.pem", "MADE-UP-CONTENT\n")
+	got := f.ok(t, "git_reset", map[string]any{"ref": f.sp.Placed.Head})
+	assert.Equal(t, true, got["dirty"], "a hidden file still differs from the head")
+	assert.NotContains(t, got, "checkpoint")
+	assert.FileExists(t, filepath.Join(f.sp.Root, "customers-made-up.pem"))
+	raw, _ := json.Marshal(got)
+	assert.NotContains(t, string(raw), "customers-made-up")
+}
+
+// A protected change in the tree is the owner's: the reset is refused before
+// anything moves, in the refusal's form, and the tree is as it was.
+func TestGitResetRefusesATreeWithAProtectedChange(t *testing.T) {
+	f := newFixture(t, nil)
+	base := f.sp.Placed.Head
+	f.write(t, "a.txt", "a\n")
+	made := f.ok(t, "git_commit", map[string]any{"message": "Add a"})["commit"].(string)
+	f.write(t, ".github/workflows/ci.yml", "on: push\n")
+	ref := f.refused(t, "git_reset", map[string]any{"ref": base}, "auth.forbidden.write")
+	assert.Contains(t, ref.Now, "the checkout was not made, and the tree is as it was")
+	assert.Equal(t, made, enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD"))
+	assert.FileExists(t, filepath.Join(f.sp.Root, ".github/workflows/ci.yml"))
+	assert.FileExists(t, filepath.Join(f.sp.Root, "a.txt"))
+}
+
+func TestGitResetRefusals(t *testing.T) {
+	f := newFixture(t, nil)
+	base := f.sp.Placed.Head
+	f.refused(t, "git_reset", map[string]any{}, "req.invalid.params")
+	f.refused(t, "git_reset", map[string]any{"ref": ""}, "req.invalid.params")
+	f.refused(t, "git_reset", map[string]any{"ref": "--hard"}, "req.invalid.params")
+	nope := f.refused(t, "git_reset", map[string]any{"ref": "no-such-branch"}, "not_found.ref")
+	assert.Contains(t, nope.Next, "commit, a branch or a tag")
+	other := f.refused(t, "git_reset", map[string]any{"repo": "vendor/lib", "ref": base}, "not_found.repository")
+	assert.Contains(t, other.Next, "without repo")
+	assert.Equal(t, base, enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD"), "nothing moved")
+}
+
+// A snapshot is the whole tree, hidden files included, and is put back with
+// restore_files, never checked out into a branch.
+func TestGitResetRefusesASnapshot(t *testing.T) {
+	f := snapFixture(t, engine.Snapshots{})
+	f.ok(t, "shell", map[string]any{"command": "echo x > made.txt"})
+	tips := strings.Fields(enginetest.Git(t, f.sp.Root, "for-each-ref", "--format=%(objectname)", gitws.SnapshotRefs))
+	require.NotEmpty(t, tips, "a command's snapshot is kept under a ref")
+	ref := f.refused(t, "git_reset", map[string]any{"ref": tips[0]}, "req.invalid.params")
+	assert.Contains(t, ref.Reason+ref.Next, "restore_files")
+}
+
+// A reset sent twice with one id is made once: the second answers the first.
+func TestAResetSentTwiceIsMadeOnce(t *testing.T) {
+	f := newFixture(t, nil)
+	base := f.sp.Placed.Head
+	f.write(t, "a.txt", "a\n")
+	f.ok(t, "git_commit", map[string]any{"message": "Add a"})
+	args, _ := json.Marshal(map[string]any{"ref": base})
+	first := &tool.Call{ID: "reset-1"}
+	out, ref := f.reg.Call(tool.WithCall(context.Background(), first), "git_reset", args)
+	require.Nil(t, ref, "%+v", ref)
+	// the branch moves on by a commit, and the same call is sent again
+	f.write(t, "b.txt", "b\n")
+	f.ok(t, "git_commit", map[string]any{"message": "Add b"})
+	second := &tool.Call{ID: "reset-1"}
+	again, ref := f.reg.Call(tool.WithCall(context.Background(), second), "git_reset", args)
+	require.Nil(t, ref, "%+v", ref)
+	assert.JSONEq(t, string(out), string(again))
+	assert.True(t, second.Repeated())
+	assert.False(t, first.Repeated())
+	assert.FileExists(t, filepath.Join(f.sp.Root, "b.txt"), "the repeat moved nothing")
+}
+
+// The description says what the tool is: it moves the branch it is on and
+// switches to none, what it keeps, and what it will not do.
+func TestGitResetDescribesWhatItDoes(t *testing.T) {
+	f := newFixture(t, nil)
+	d := f.describes(t, "git_reset")
+	for _, said := range []string{"moves the branch", "does not switch", "refs/workspace/saved", "checkpoint", "git switch"} {
+		assert.Contains(t, d, said)
+	}
+	assert.NotContains(t, d, "restore_files", "no snapshots here, and a description names only the tools that are listed")
+	assert.Contains(t, snapFixture(t, engine.Snapshots{}).describes(t, "git_reset"), "restore_files")
+	assert.Contains(t, f.describes(t, "git_commit"), "nothing in this workspace commits for you")
+}
+
+// A hidden file the repository tracks and the tree has changed is not the
+// reset's to destroy: the call is refused, counting it and naming none, and
+// the file is as it was.
+func TestGitResetRefusesToDestroyATrackedHiddenFileAndNamesNone(t *testing.T) {
+	f := newFixture(t, nil)
+	base := f.sp.Placed.Head
+	f.write(t, "customers-made-up.pem", "first\n")
+	enginetest.Git(t, f.sp.Root, "add", "-f", "customers-made-up.pem")
+	enginetest.Git(t, f.sp.Root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "tracked")
+	f.write(t, "customers-made-up.pem", "MADE-UP-CONTENT-CHANGED-IN-THE-TREE\n")
+	head := enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD")
+	ref := f.refused(t, "git_reset", map[string]any{"ref": base}, "auth.forbidden.write")
+	raw, _ := json.Marshal(ref)
+	assert.NotContains(t, string(raw), "customers-made-up")
+	assert.NotContains(t, string(raw), "MADE-UP-CONTENT")
+	assert.Equal(t, head, enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD"), "nothing moved")
+	b, err := os.ReadFile(filepath.Join(f.sp.Root, "customers-made-up.pem"))
+	require.NoError(t, err)
+	assert.Equal(t, "MADE-UP-CONTENT-CHANGED-IN-THE-TREE\n", string(b))
+}
+
+// A snapshot commit is refused by any route to it, not only by its ref or the
+// tip of its chain: an expression that peels to an older snapshot, and the hash
+// of one whose ref was pruned. The rule: a commit that a snapshot ref reaches
+// and no branch, tag, remote-tracking or saved ref does is a snapshot's (the
+// whole tree, hidden files included), and the branch is never moved to it.
+func TestGitResetRefusesASnapshotByAnyRoute(t *testing.T) {
+	f := snapFixture(t, engine.Snapshots{})
+	f.ok(t, "shell", map[string]any{"command": "echo one > made-one.txt"})
+	f.ok(t, "shell", map[string]any{"command": "echo two > made-two.txt"})
+	refs := strings.Fields(enginetest.Git(t, f.sp.Root, "for-each-ref", "--format=%(refname)", "--sort=-refname", gitws.SnapshotRefs))
+	require.GreaterOrEqual(t, len(refs), 3, "a command takes a snapshot before and after: %v", refs)
+	tip := refs[0]
+	older := strings.TrimSpace(enginetest.Git(t, f.sp.Root, "rev-parse", tip+"~1"))
+	head := enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD")
+	for what, ref := range map[string]string{
+		"the tip's name": tip, "an expression for its parent": tip + "~1", "an expression two back": tip + "~2", "the parent's hash": older,
+	} {
+		got := f.refused(t, "git_reset", map[string]any{"ref": ref}, "req.invalid.params")
+		assert.Contains(t, got.Reason+got.Next, "restore_files", what)
+	}
+	// the older ref is pruned: its commit is still in the chain, and by its hash it is refused all the same
+	enginetest.Git(t, f.sp.Root, "update-ref", "-d", refs[1])
+	f.refused(t, "git_reset", map[string]any{"ref": older}, "req.invalid.params")
+	// and with every ref pruned, by who made it: nothing a branch reaches
+	for _, r := range refs {
+		enginetest.Git(t, f.sp.Root, "update-ref", "-d", r)
+	}
+	f.refused(t, "git_reset", map[string]any{"ref": older}, "req.invalid.params")
+	assert.Equal(t, head, enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD"), "nothing moved")
+	// the branch's own history is no snapshot's, though a snapshot's chain begins from the tree at it
+	assert.Equal(t, head, f.ok(t, "git_reset", map[string]any{"ref": "HEAD"})["head"])
+}
+
+// A tree on another branch than the workspace's own, or on none, is refused
+// before any checkpoint is made, and nothing changes.
+func TestGitResetRefusesATreeThatIsNotOnTheWorkspacesBranch(t *testing.T) {
+	f := newFixture(t, nil)
+	base := f.sp.Placed.Head
+	f.write(t, "a.txt", "a\n")
+	made := f.ok(t, "git_commit", map[string]any{"message": "Add a"})["commit"].(string)
+	f.write(t, "dirty.txt", "work\n")
+	enginetest.Git(t, f.sp.Root, "switch", "-q", "-c", "elsewhere")
+	ref := f.refused(t, "git_reset", map[string]any{"ref": base}, "conflict.git")
+	assert.Contains(t, ref.Reason, f.sp.Branch)
+	assert.Equal(t, made, enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD"), "no checkpoint was made, nothing moved")
+	assert.FileExists(t, filepath.Join(f.sp.Root, "dirty.txt"))
+	assert.Equal(t, "elsewhere", enginetest.Git(t, f.sp.Root, "rev-parse", "--abbrev-ref", "HEAD"))
+	enginetest.Git(t, f.sp.Root, "checkout", "-q", "--detach")
+	ref = f.refused(t, "git_reset", map[string]any{"ref": base}, "conflict.git")
+	assert.Contains(t, ref.Now+ref.Reason, "detached")
+	assert.Equal(t, made, enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD"))
+	enginetest.Git(t, f.sp.Root, "checkout", "-q", f.sp.Branch)
+	assert.Equal(t, base, f.ok(t, "git_reset", map[string]any{"ref": base})["head"], "on its own branch it is made")
+}
+
+// While a process runs a reset is refused, as a restore is: it would
+// rewrite files under it.
+func TestGitResetIsRefusedWhileAProcessRuns(t *testing.T) {
+	ts := newTimers()
+	f := newFixtureWith(t, toolset.Config{Timer: ts.timer}, func(f *enginetest.Fixture) { f.Config.After = ts.after })
+	call := f.async(t, context.Background(), "shell", map[string]any{"command": "while [ ! -e go ]; do sleep 0.05; done"})
+	f.running(t, 1)
+	ts.fire(t, "shell p1 bound")
+	r := got(t, call)
+	require.Nil(t, r.ref, "%+v", r.ref)
+	ref := f.refused(t, "git_reset", map[string]any{"ref": f.sp.Placed.Head}, "conflict.process_running")
+	assert.Contains(t, ref.Now, "p1")
+	assert.Contains(t, ref.Next, "process_kill")
+	ts.mark()
+	wait := f.async(t, context.Background(), "process_wait", map[string]any{"process": "p1", "until": "exit"})
+	f.touch(t, "go")
+	w := got(t, wait)
+	require.Nil(t, w.ref, "%+v", w.ref)
+	f.ok(t, "git_reset", map[string]any{"ref": f.sp.Placed.Head})
+}
+
+// An untracked hidden file in the tree that the commit to move to tracks is
+// the owner's local copy, and the reset would overwrite it: the call is
+// refused, counting the file and naming it nowhere, and the file is as it was.
+func TestGitResetRefusesToOverwriteAStrayHiddenFileTheTargetTracks(t *testing.T) {
+	f := newFixture(t, nil)
+	base := f.sp.Placed.Head
+	f.write(t, "customers-made-up.pem", "COMMITTED-VERSION\n")
+	enginetest.Git(t, f.sp.Root, "add", "-f", "customers-made-up.pem")
+	enginetest.Git(t, f.sp.Root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "tracked")
+	tracked := enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD")
+	enginetest.Git(t, f.sp.Root, "reset", "-q", "--hard", base) // the file leaves the tree; the commit is kept by its hash
+	f.write(t, "customers-made-up.pem", "OWNERS-LOCAL-COPY\n")
+	ref := f.refused(t, "git_reset", map[string]any{"ref": tracked}, "auth.forbidden.write")
+	raw, _ := json.Marshal(ref)
+	assert.NotContains(t, string(raw), "customers-made-up")
+	assert.NotContains(t, string(raw), "COMMITTED-VERSION")
+	assert.Contains(t, string(raw), "1 path")
+	b, err := os.ReadFile(filepath.Join(f.sp.Root, "customers-made-up.pem"))
+	require.NoError(t, err)
+	assert.Equal(t, "OWNERS-LOCAL-COPY\n", string(b), "the owner's file is as it was")
+	assert.Equal(t, base, enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD"))
+	// a stray hidden file the target does not track is left alone, as before
+	assert.Equal(t, base, f.ok(t, "git_reset", map[string]any{"ref": base})["head"])
+}
+
+// `previous` is where the branch was under the change lock, not before it.
+func TestGitResetsPreviousIsReadUnderTheLock(t *testing.T) {
+	f := newFixture(t, nil)
+	base := f.sp.Placed.Head
+	f.write(t, "a.txt", "a\n")
+	made := f.ok(t, "git_commit", map[string]any{"message": "Add a"})["commit"].(string)
+	got := f.ok(t, "git_reset", map[string]any{"ref": base})
+	assert.Equal(t, made, got["previous"])
+	res, err := f.sp.Engine.Checkout(context.Background(), made)
+	require.NoError(t, err)
+	assert.Equal(t, base, res.Previous, "the engine says where the branch was")
 }
