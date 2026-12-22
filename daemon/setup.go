@@ -17,12 +17,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/loaapp/workspace/contract"
 	"github.com/loaapp/workspace/engine"
 	"github.com/loaapp/workspace/engine/fault"
+	"github.com/loaapp/workspace/engine/files"
 	"github.com/loaapp/workspace/engine/gitws"
 	"github.com/loaapp/workspace/tool"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Setup at first use (docs/serve.md, "Setup at first use"). With
@@ -42,9 +46,10 @@ import (
 //	failed     the placement or the proof failed; refusal says why, and the
 //	           same spec sent again tries again
 //
-// What the spec may set is the work and its limits. What it may not is the
-// confinement, which the daemon proves and the image's owner decides: a spec
-// that names any of it is refused whole.
+// What the spec may set is the work, its limits and a policy that only
+// tightens: paths nobody reads (deny_read) and names nobody writes (protect).
+// What it may not is the confinement, which the daemon proves and the image's owner decides:
+// a spec that names any of it is refused whole.
 
 // The states of a workspace that is placed by the first call.
 const (
@@ -73,6 +78,15 @@ const (
 	placeBound = 15 * time.Minute
 )
 
+// The bounds of the policy a spec carries. A description prints none of it,
+// but a spec is a caller's word and is bounded as one.
+const (
+	// maxPolicyEntries bounds the patterns of deny_read and the names of protect.
+	maxPolicyEntries = 128
+	// maxPolicyChars bounds one pattern or name.
+	maxPolicyChars = 256
+)
+
 // The values of existing_branch.
 const (
 	ExistingRefuse = "refuse"
@@ -94,6 +108,18 @@ type Spec struct {
 	Allow  []string    `json:"allow"`
 	Limits *specLimits `json:"limits,omitempty"`
 	Push   string      `json:"push,omitempty"`
+	// SaveBranch is the ref a save (POST /control/save) pushes to, where it is
+	// set, instead of Branch: a save is not reviewed work, and the branch is
+	// written only by a push the policy allows. A branch name of its own, not
+	// Branch and not Ref. Empty: a save pushes Branch. It is part of the spec's
+	// identity, and a rebuild that opens the branch again begins from it first.
+	SaveBranch string `json:"save_branch,omitempty"`
+	// DenyRead and Protect are added to the configuration's own, never in
+	// place of them: patterns of paths no tool and no command reads, and names
+	// of files and directories no tool and no command writes. Both are part of
+	// the spec's identity.
+	DenyRead []string `json:"deny_read,omitempty"`
+	Protect  []string `json:"protect,omitempty"`
 	// ExistingBranch is what is done where the remote already has the branch:
 	// refuse (the default), which fails the placement, or open, which opens the
 	// tree at its head. It is an instruction for a placement, read at each, and
@@ -128,8 +154,8 @@ type specBody struct {
 // specFields are what a spec may name; confinement are what it may not, said
 // apart so that the refusal says why.
 var (
-	specFields  = []string{"version", "remote", "ref", "branch", "author", "allow", "limits", "push", "existing_branch", "token_sha256", "credential"}
-	confinement = []string{"sandbox", "listen", "data", "root", "hide", "protect", "deny_read", "held_commands", "secrets", "platform"}
+	specFields  = []string{"version", "remote", "ref", "branch", "author", "allow", "limits", "push", "save_branch", "deny_read", "protect", "existing_branch", "token_sha256", "credential"}
+	confinement = []string{"sandbox", "listen", "data", "root", "hide", "held_commands", "secrets", "platform"}
 )
 
 // specFault is what is wrong with a spec: the field, and in words what and
@@ -221,6 +247,15 @@ func (s *Spec) check() *specFault {
 	case !strings.Contains(s.Author.Email, "@") || len([]rune(s.Author.Email)) > engine.MaxAuthorEmail:
 		return faultOf("author.email", fmt.Sprintf("the author's email is an address of at most %d characters", engine.MaxAuthorEmail), "send the author's email")
 	}
+	switch {
+	case s.SaveBranch == "":
+	case unreadable(s.SaveBranch) || strings.Contains(s.SaveBranch, "..") || strings.HasPrefix(s.SaveBranch, "refs/") || strings.HasSuffix(s.SaveBranch, "/") || strings.HasSuffix(s.SaveBranch, ".lock"):
+		return faultOf("save_branch", "the save branch is not a branch name git can be given", "send the ref saves go to as a plain branch name such as arbor/save/s_12/api, or leave it out")
+	case s.SaveBranch == s.Branch || strings.TrimPrefix(s.SaveBranch, "heads/") == s.Branch:
+		return faultOf("save_branch", "the save branch is the branch itself: a save must not write the branch the work is delivered on", "send a ref of its own for saves, or leave it out")
+	case s.Ref != "" && (s.SaveBranch == s.Ref || s.SaveBranch == strings.TrimPrefix(s.Ref, "refs/heads/")):
+		return faultOf("save_branch", "the save branch is the ref the branch begins from: a save must not write it", "send a ref of its own for saves, or leave it out")
+	}
 	switch s.Push {
 	case "":
 		s.Push = PushNone
@@ -259,7 +294,71 @@ func (s *Spec) check() *specFault {
 			}
 		}
 	}
+	return s.checkPolicy()
+}
+
+// checkPolicy says what is wrong with the policy the spec adds, and puts it
+// in its one form: the lists sorted and each name once, so that the same
+// policy in another order is the same setup, and none left out is none. A
+// fault names the field and never says a value.
+func (s *Spec) checkPolicy() *specFault {
+	var f *specFault
+	if s.DenyRead, f = policyList("deny_read", "a pattern of a path no tool reads", s.DenyRead, true); f != nil {
+		return f
+	}
+	if _, err := files.HiddenMatcher(s.DenyRead); err != nil {
+		return faultOf("deny_read", "a deny_read pattern is not a glob the engine reads", "send patterns such as secrets/** or *.pem")
+	}
+	if s.Protect, f = policyList("protect", "the name of a file or a directory", s.Protect, false); f != nil {
+		return f
+	}
+	for _, name := range s.Protect {
+		if !files.ProtectedName(name) {
+			return faultOf("protect", "a protect entry is the name of a file or a directory: not a path and not a pattern", "send names such as deploy.yaml or .release")
+		}
+	}
 	return nil
+}
+
+// policyList is a list of the policy in its one form, or what is wrong with
+// it: each entry composed (NFC, as the engine reads a rule), with no white
+// space around it, none of what could end a pattern in the sandbox's profile
+// (a quote, a control character: files.PatternFault), and, for a glob, with a
+// leading slash dropped where the pattern is anchored by another slash and a
+// trailing slash dropped, as the engine reads it; sorted, each once.
+func policyList(field, what string, in []string, glob bool) ([]string, *specFault) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	if len(in) > maxPolicyEntries {
+		return nil, faultOf(field, fmt.Sprintf("%s takes at most %d entries", field, maxPolicyEntries), "send fewer, or a pattern that covers them")
+	}
+	out := make([]string, 0, len(in))
+	for _, x := range in {
+		switch {
+		case strings.TrimSpace(x) == "":
+			return nil, faultOf(field, "an empty entry of "+field+" names nothing", "send "+what+" in each entry")
+		case strings.TrimFunc(x, unicode.IsSpace) != x:
+			return nil, faultOf(field, "an entry of "+field+" has white space before or after it, which would match nothing", "send each entry with none")
+		case utf8.RuneCountInString(x) > maxPolicyChars:
+			return nil, faultOf(field, fmt.Sprintf("an entry of %s is at most %d characters", field, maxPolicyChars), "send a shorter entry")
+		case files.PatternFault(x) != "":
+			return nil, faultOf(field, "an entry of "+field+" holds a quote or a control character, which no pattern or name may", "send "+what+" without one")
+		}
+		x = norm.NFC.String(x)
+		if glob {
+			x = strings.TrimSuffix(x, "/")
+			if rest, ok := strings.CutPrefix(x, "/"); ok && strings.Contains(rest, "/") {
+				x = rest
+			}
+			if x == "" {
+				return nil, faultOf(field, "an entry of "+field+" names nothing", "send "+what+" in each entry")
+			}
+		}
+		out = append(out, x)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // parseSpanOf is a duration as the spec writes one: empty is none.
@@ -292,6 +391,10 @@ func (s Spec) diff(o Spec) []string {
 	add("allow", !slices.Equal(s.Allow, o.Allow) || (s.Allow == nil) != (o.Allow == nil))
 	add("limits", mustJSON(s.Limits) != mustJSON(o.Limits))
 	add("push", s.Push != o.Push)
+	add("save_branch", s.SaveBranch != o.SaveBranch)
+	// the lists are in their one form (checkPolicy), so equal is the same policy
+	add("deny_read", !slices.Equal(s.DenyRead, o.DenyRead))
+	add("protect", !slices.Equal(s.Protect, o.Protect))
 	return out
 }
 
@@ -316,8 +419,24 @@ func (c Config) withSpec(s Spec) Config {
 			c.Shell.MaxTimeout, _ = parseSpanOf(sh.MaxTimeout)
 		}
 	}
+	// the policy only adds: the configuration's own always applies
+	c.DenyRead = mergeList(c.DenyRead, s.DenyRead)
+	c.Protect = mergeList(c.Protect, s.Protect)
 	c.Git = GitConfig{Remote: s.Remote, Push: s.Push, CallerCredential: true, CallerCredentialMaxLife: c.Git.CallerCredentialMaxLife}
+	c.saveBranch = s.SaveBranch
 	return c
+}
+
+// mergeList is the configuration's list and the spec's, the first untouched
+// and nothing twice.
+func mergeList(base, add []string) []string {
+	out := slices.Clone(base)
+	for _, x := range add {
+		if !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // ---- the record --------------------------------------------------------------------------------
@@ -442,10 +561,14 @@ type setupState struct {
 	restored   *restoredRecord
 	refusal    *tool.Refusal
 	changed    chan struct{}
+	// denyRead and protect are how many entries the configuration's own lists
+	// hold: what the status counts beside the spec's.
+	denyRead, protect int
 }
 
-func (s *setupState) init(enabled bool) {
+func (s *setupState) init(enabled bool, denyRead, protect int) {
 	s.enabled = enabled
+	s.denyRead, s.protect = denyRead, protect
 	s.changed = make(chan struct{})
 	s.state = stateReady
 	if enabled {
@@ -468,10 +591,38 @@ type statusView struct {
 	State         string `json:"state"`
 	Branch        string `json:"branch,omitempty"`
 	OpenedFrom    string `json:"opened_from,omitempty"`
-	Need          string `json:"need,omitempty"`
+	// Restored names the ref the tree was opened at and where it was, where it was built
+	// again from work an earlier host saved (opened_from remote_branch or save_branch).
+	Restored *restoredView `json:"restored,omitempty"`
+	Need     string        `json:"need,omitempty"`
 	// ExistingBranch is, while a placement is in flight, the instruction it began with.
 	ExistingBranch string        `json:"existing_branch,omitempty"`
 	Refusal        *tool.Refusal `json:"refusal,omitempty"`
+	// Policy is the shape of the policy the workspace is placed under, once a
+	// spec is taken. It is counts and never a pattern or a name: what a hidden path is called is itself what is hidden, and the
+	// status is read by whoever holds the token, which is not who the tools are
+	// for. The caller knows what it sent; the status says that it is in force.
+	Policy *policyView `json:"policy,omitempty"`
+}
+
+// restoredView is the ref a restored tree opened at, and its head.
+type restoredView struct {
+	From string `json:"from"`
+	At   string `json:"at"`
+}
+
+// policyView is the shape of the policy in force: how many entries the
+// configuration holds and how many the spec added to them.
+type policyView struct {
+	DenyRead listCount `json:"deny_read"`
+	Protect  listCount `json:"protect"`
+}
+
+// listCount is how many entries of a list are the configuration's, and how
+// many the spec's.
+type listCount struct {
+	Configured int `json:"configured"`
+	Spec       int `json:"spec"`
 }
 
 func (s *setupState) viewLocked() statusView {
@@ -481,9 +632,16 @@ func (s *setupState) viewLocked() statusView {
 	}
 	if s.spec != nil {
 		v.Branch = s.spec.Branch
+		v.Policy = &policyView{
+			DenyRead: listCount{Configured: s.denyRead, Spec: len(s.spec.DenyRead)},
+			Protect:  listCount{Configured: s.protect, Spec: len(s.spec.Protect)},
+		}
 	}
 	if s.placed {
 		v.OpenedFrom = s.openedFrom
+		if s.restored != nil {
+			v.Restored = &restoredView{From: s.restored.From, At: s.restored.At}
+		}
 	}
 	if s.active && s.spec != nil {
 		v.ExistingBranch = s.spec.ExistingBranch
@@ -1032,7 +1190,7 @@ func (d *Daemon) clone(ctx context.Context, spec Spec, eff Config, er *engine.Re
 		existing = gitws.ExistingOpen
 	}
 	cloned, err := g.CloneFrom(cctx, gitws.Remote{URL: er.URL, PlainHTTP: er.Loopback, Credential: er.Credential},
-		gitws.CloneRequest{Dir: eff.Root, Ref: spec.Ref, Branch: spec.Branch, Existing: existing,
+		gitws.CloneRequest{Dir: eff.Root, Ref: spec.Ref, Branch: spec.Branch, SaveBranch: spec.SaveBranch, Existing: existing,
 			// what says the daemon made this tree, written before the branch is
 			// checked out: a crash at any point leaves .git alone or the marker
 			AfterClone: func(dir string) error {
@@ -1054,8 +1212,9 @@ func (d *Daemon) clone(ctx context.Context, spec Spec, eff Config, er *engine.Re
 	rec = d.setup.rec
 	rec.State, rec.OpenedFrom = recordPlaced, cloned.OpenedFrom
 	rec.Restored = nil
-	if cloned.OpenedFrom == gitws.OpenedFromRemoteBranch {
-		rec.Restored = &restoredRecord{From: spec.Branch, At: cloned.Head, SavedAt: cloned.HeadTime}
+	if cloned.OpenedFrom == gitws.OpenedFromRemoteBranch || cloned.OpenedFrom == gitws.OpenedFromSaveBranch {
+		// From is the ref the tree opened at: the branch, or the ref saves go to
+		rec.Restored = &restoredRecord{From: cloned.From, At: cloned.Head, SavedAt: cloned.HeadTime}
 	}
 	rec, err = d.saveRecord(rec, false)
 	if err != nil {

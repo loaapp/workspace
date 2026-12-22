@@ -38,6 +38,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -93,7 +94,12 @@ type Config struct {
 	// Local says the tree works beside a clone a person has, so the branch
 	// is in their clone already and a push is theirs to make.
 	Branch string
-	Local  bool
+	// SaveBranch is the ref Save pushes to, "" for the workspace's own branch.
+	// Set, a save never writes Branch: the branch is written only by a push the
+	// policy allows (git_push), so work nobody has approved is never on a branch
+	// somebody consumes. It is another name than Branch.
+	SaveBranch string
+	Local      bool
 	// Author is who the engine's commits are by.
 	Author gitws.Identity
 	Clock  Clock
@@ -329,6 +335,9 @@ func New(ctx context.Context, c Config) (*Engine, error) {
 	}
 	if err := c.checkBounds(); err != nil {
 		return nil, err
+	}
+	if c.SaveBranch != "" && (c.SaveBranch == c.Branch || strings.TrimPrefix(c.Branch, "refs/heads/") == c.SaveBranch || strings.HasPrefix(c.SaveBranch, "-") || strings.ContainsAny(c.SaveBranch, " \t\r\n\x00")) {
+		return nil, fault.Invalid("the save branch is a ref of its own: a name git can be given, and not the workspace's branch", fault.FieldDetail("save_branch", "format", "another branch name"))
 	}
 	if c.Remote != nil {
 		if err := c.Remote.check(); err != nil {

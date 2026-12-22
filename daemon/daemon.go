@@ -211,7 +211,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Daemon, error) {
 	d := &Daemon{cfg: cfg, deps: deps, log: log, token: token, setupMode: setup}
 	d.base, d.stop = context.WithCancel(context.Background())
 	d.busy.since = deps.Clock.Now()
-	d.setup.init(setup)
+	d.setup.init(setup, len(cfg.DenyRead), len(cfg.Protect))
 	if !setup {
 		if err := d.build(ctx, cfg, nil); err != nil {
 			d.stop()
@@ -270,6 +270,7 @@ func (d *Daemon) build(ctx context.Context, cfg Config, restored *engine.Restore
 		Unheld:     cfg.HeldCommands == HeldRun,
 		Quota:      cfg.quota,
 		Restored:   restored,
+		SaveBranch: cfg.saveBranch,
 	}
 	// the record of what a command reached outside the machine, and what
 	// it was refused: the host and the port, and never anything a request
@@ -535,10 +536,15 @@ func (d *Daemon) Handler() http.Handler {
 			http.Error(w, "forbidden: this request's Host is not one of the workspace's allowed_hosts", http.StatusForbidden)
 			return
 		}
-		if r.Method == http.MethodPost {
-			// a call is a POST; the GET that holds a stream open is not work
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			// a call, a save or a setup is work, whatever its method; the
+			// GET that holds a stream or a status open is not
 			d.busy.calls.Add(1)
 			defer d.busy.calls.Add(-1)
+			if !isControl(r) && d.startsGrace(r) {
+				// a tool call: an agent that thinks before the next one is not idle
+				defer d.callEnded()
+			}
 		}
 		if isControl(r) {
 			// a route for the embedder, never a tool (control.go)

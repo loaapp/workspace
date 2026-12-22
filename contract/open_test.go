@@ -30,14 +30,14 @@ func defined(t *testing.T) []tool.Def {
 // Def answers a definition for the contract's names it holds and for no
 // other, and each answer is a copy the caller may change.
 func TestDefIsTheContractsDefinitionByName(t *testing.T) {
-	assert.Len(t, defined(t), 24, "the tools this package defines")
+	assert.Len(t, defined(t), 26, "the tools this package defines")
 	for _, name := range []string{"", "standin_shell", "Read", "greet"} {
 		_, ok := contract.Def(name)
 		assert.False(t, ok, "%q is not a tool of the contract", name)
 	}
 	// every tool of the contract is defined here or said to be unbuilt, with
 	// what it waits on, and never both
-	assert.Equal(t, []string{"download", "git_reset", "upload"}, slices.Sorted(maps.Keys(contract.Unbuilt())))
+	assert.Equal(t, []string{"download", "upload"}, slices.Sorted(maps.Keys(contract.Unbuilt())))
 	for _, name := range contract.Tools() {
 		_, ok := contract.Def(name)
 		waits, unbuilt := contract.Unbuilt()[name]
@@ -46,7 +46,6 @@ func TestDefIsTheContractsDefinitionByName(t *testing.T) {
 			assert.NotEmpty(t, waits, name)
 		}
 	}
-	assert.Contains(t, contract.Unbuilt()["git_reset"], "waits on the decision whether git in the shell replaces it")
 	d, _ := contract.Def(contract.ToolRead)
 	d.Output["changed"] = true
 	again, _ := contract.Def(contract.ToolRead)

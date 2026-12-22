@@ -195,6 +195,19 @@ command built from it has ended unless the command binds no port after it.
 
 ## Paths the owner hides are never committed or pushed
 
+**What a pattern or a name may hold.** A `deny_read` pattern and a name of `Config.Protected` (and of an
+embedder's own protected list) is written by the sandbox into the Seatbelt profile and read by bubblewrap's
+walk of the clone, so neither may hold a double quote or a control character (a newline, a NUL, a tab): the
+engine refuses one (`Policy.Validate`, `files.PatternFault`, `files.ProtectedName`, `files.HiddenMatcher`), and the sandbox refuses it
+again where it builds a profile, which is not a place to trust the caller: a quote ended the profile's regex
+literal and what followed was read as the profile's own rules (a rule such as `(allow file-write-data)`
+could be made out of a glob's group), so whoever could set the list could widen the confinement. A refusal says
+that the pattern is not one a policy takes and never repeats it. A glob that does not compile as a regular
+expression is refused the same way, and the endpoint's socket, ports and mirror paths must be absolute and plain.
+A bracket class that holds a bracket, a backslash or `(?:` is refused for the same reason, since the sandbox's POSIX
+regular expression and the tool layer's matcher would read it differently. That includes the POSIX classes such as
+`[[:digit:]]`: write the range instead (`[0-9]`, `[a-zA-Z]`, `[a-zA-Z0-9]`).
+
 Since the engine's git is a view that knows the policy's `deny_read` (and the built-in
 patterns), `Engine.Checkpoint` leaves such a path out of its commit and counts it in
 `left_out_hidden` (never in `left_out`, which holds the protected paths it names);
@@ -349,6 +362,18 @@ its start); another branch and a detached head refuse with nothing committed. It
 not `Remote.Push` or a policy of `push: branch`: the leave to push is a model's, and a
 workspace whose model may push nothing is still saved by its embedder. It is serialized with
 other saves (one lock; a second waits, and the engine's log says so).
+
+**A save is not reviewed work.** It commits what the tree holds and sends it, whether or not
+anyone approved it, so an embedder that delivers work on the branch only after a review sets
+`Config.SaveBranch` (the daemon: the spec's `save_branch`): a save then pushes the checkpoint to
+`refs/heads/<SaveBranch>` (the same gated push, judged against what the remote has there) and
+never writes the workspace's branch, which only an approved push (`git_push`) writes.
+`SaveResult.SaveBranch` says where it went, and `BranchSaved`, `Pushed` and `Diverged` speak of that ref,
+while `Branch` stays the workspace's own. A save branch is another name than `Config.Branch`
+(`engine.New` refuses it otherwise). `gitws.Git.PushToBranch` and `PlanPushToBranch` are the push and
+its plan to a named ref; `gitws.CloneRequest.SaveBranch` is the rebuild's half: a tree that opens an existing
+branch begins from the save ref where the remote has it (`gitws.OpenedFromSaveBranch`, `Cloned.From`
+names the ref), else from the branch, else from the ref.
 
 - The checkpoint leaves out the protected paths, as `Checkpoint` does, and also every path
   the owner hides from reading (`deny_read`, the built-in list included), which

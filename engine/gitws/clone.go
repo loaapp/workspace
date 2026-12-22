@@ -30,6 +30,11 @@ const (
 	// the saved work of a workspace whose host was lost, and the branch
 	// opens at it.
 	OpenedFromRemoteBranch = "remote_branch"
+	// OpenedFromSaveBranch: the remote had the ref the workspace's saves go to
+	// (CloneRequest.SaveBranch), and the branch opens at its head, whether or
+	// not the remote also has the branch itself. A save is the work of a host
+	// that was lost, and the newest the workspace has.
+	OpenedFromSaveBranch = "save_branch"
 )
 
 // What a clone does where the remote already has a branch of the workspace's
@@ -57,6 +62,12 @@ type CloneRequest struct {
 	// Existing is what is done where the remote has the branch already:
 	// ExistingRefuse (the zero value) or ExistingOpen.
 	Existing string
+	// SaveBranch is the ref an embedder's saves go to instead of Branch, "" for
+	// none. Where Existing is ExistingOpen the tree opens at the head of
+	// SaveBranch if the remote has it, else at Branch's if it has that, else
+	// at the ref; where it is ExistingRefuse either one on the remote refuses
+	// the clone. It is not Branch, and not the ref the branch begins from.
+	SaveBranch string
 	// AfterClone, when set, is called once the clone is made and before the
 	// branch is checked out: what a caller marks the tree with, so that a crash
 	// at any point after leaves a tree that is only .git or is marked. An error
@@ -76,6 +87,10 @@ type Cloned struct {
 	// branch the remote already had, when it was saved.
 	HeadTime   time.Time
 	OpenedFrom string
+	// From is the branch of the remote the tree opened at, "" where it began at
+	// the ref: Branch for OpenedFromRemoteBranch, SaveBranch for
+	// OpenedFromSaveBranch.
+	From string
 }
 
 // CloneFrom clones the remote into in.Dir and puts the tree on in.Branch.
@@ -124,6 +139,17 @@ func (g *Git) CloneFrom(ctx context.Context, r Remote, in CloneRequest) (cloned 
 	}
 	if _, err := g.run(ctx, in.Dir, "check-ref-format", "--branch", in.Branch); err != nil {
 		return Cloned{}, fault.Invalid("the branch is not a branch name git can be given", fault.FieldDetail("branch", "format", "a git branch name"))
+	}
+	if in.SaveBranch != "" {
+		if err := cloneName("save_branch", in.SaveBranch); err != nil {
+			return Cloned{}, err
+		}
+		if _, err := g.run(ctx, in.Dir, "check-ref-format", "--branch", in.SaveBranch); err != nil {
+			return Cloned{}, fault.Invalid("the save branch is not a branch name git can be given", fault.FieldDetail("save_branch", "format", "a git branch name"))
+		}
+		if sameBranch(in.SaveBranch, in.Branch) || (in.Ref != "" && sameBranch(in.SaveBranch, in.Ref)) {
+			return Cloned{}, fault.Invalid("the save branch is a ref of its own: not the branch, and not the ref the branch begins from", fault.FieldDetail("save_branch", "is_branch", "another ref"))
+		}
 	}
 	// whatever this leaves in the directory on any failure is taken away: it
 	// was empty, and the caller that tries again meets it so
@@ -177,19 +203,38 @@ func (g *Git) CloneFrom(ctx context.Context, r Remote, in CloneRequest) (cloned 
 		return Cloned{}, fault.New(CodeRefNotFound, "the ref names no branch, tag or commit the clone holds").WithRetryable(false).
 			WithDetails(fault.Detail{Field: "ref", Code: "not_found", Message: "a branch, a tag or a commit of the remote"})
 	}
-	start, openedFrom := base, OpenedFromRef
-	if saved, err := g.commitOf(ctx, in.Dir, "refs/remotes/origin/"+in.Branch); err == nil {
+	if in.SaveBranch != "" && def != "" && sameBranch(in.SaveBranch, def) {
+		return Cloned{}, fault.Invalid("the save branch is the remote's default branch: saves are never written there", fault.FieldDetail("save_branch", "is_default", "another ref"))
+	}
+	start, openedFrom, from := base, OpenedFromRef, ""
+	saved, savedErr := g.commitOf(ctx, in.Dir, "refs/remotes/origin/"+in.Branch)
+	hasBranch := savedErr == nil
+	var saveHead string
+	hasSave := false
+	if in.SaveBranch != "" {
+		if h, err := g.commitOf(ctx, in.Dir, "refs/remotes/origin/"+in.SaveBranch); err == nil {
+			saveHead, hasSave = h, true
+		}
+	}
+	if hasBranch || hasSave {
 		switch {
 		case in.Existing != ExistingOpen:
+			field, what := "branch", "a branch the remote does not have"
+			if !hasBranch {
+				field, what = "save_branch", "a save branch the remote does not have"
+			}
 			return Cloned{}, fault.Conflict(CodeBranchExists, "the remote already has a branch of that name").WithRetryable(false).
-				WithDetails(fault.Detail{Field: "branch", Code: "exists", Message: "a branch the remote does not have"})
+				WithDetails(fault.Detail{Field: field, Code: "exists", Message: what})
 		case def == "":
 			// the default branch cannot be told from the branch: opening the
 			// default for work is what the rule against it is for
 			return Cloned{}, fault.New(CodeRefNotFound, "the remote names no default branch, so a branch it already has cannot be told from it").WithRetryable(false).
 				WithDetails(fault.Detail{Field: "ref", Code: "no_default", Message: "a remote with a default branch"})
+		case hasSave:
+			start, openedFrom, from = saveHead, OpenedFromSaveBranch, in.SaveBranch
+		default:
+			start, openedFrom, from = saved, OpenedFromRemoteBranch, in.Branch
 		}
-		start, openedFrom = saved, OpenedFromRemoteBranch
 	}
 	if in.AfterClone != nil {
 		if err := in.AfterClone(in.Dir); err != nil {
@@ -214,7 +259,7 @@ func (g *Git) CloneFrom(ctx context.Context, r Remote, in CloneRequest) (cloned 
 	if err != nil {
 		return Cloned{}, err
 	}
-	out := Cloned{Branch: in.Branch, Base: base, Head: head, OpenedFrom: openedFrom}
+	out := Cloned{Branch: in.Branch, Base: base, Head: head, OpenedFrom: openedFrom, From: from}
 	if secs, err := g.run(ctx, in.Dir, "log", "-1", "--format=%ct", head); err == nil {
 		if n, err := strconv.ParseInt(strings.TrimSpace(secs), 10, 64); err == nil {
 			out.HeadTime = time.Unix(n, 0).UTC()

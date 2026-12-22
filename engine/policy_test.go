@@ -56,6 +56,8 @@ func TestAPolicyIsValidatedStrictly(t *testing.T) {
 		"a variable the engine sets":         {`{"env":{"HOME":"/root"}}`, "env.HOME"},
 		"a variable's name that is no name":  {`{"env":{"1X":"v"}}`, "env.1X"},
 		"an empty pattern to hide":           {`{"deny_read":["a/**",""]}`, "deny_read[1]"},
+		"a pattern with a quote":             {`{"deny_read":["a/**","x\" y"]}`, "deny_read[1]"},
+		"a pattern with a newline":           {`{"deny_read":["a\nb"]}`, "deny_read[0]"},
 		"an empty host":                      {`{"allow":[" "]}`, "allow[0]"},
 		"an empty pattern to hold":           {`{"approve":[""]}`, "approve[0]"},
 		"a check with no command":            {`{"check":{"go":""}}`, "check.go"},

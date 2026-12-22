@@ -69,3 +69,7 @@ func WithoutLoopbackRemote(deps Deps) Deps { deps.remote = nil; return deps }
 
 // WithAfterClone is deps that call after when a clone has been made and before its record is kept.
 func WithAfterClone(deps Deps, after func()) Deps { deps.afterClone = after; return deps }
+
+// BusyReason is why the daemon is busy ("call", "process", "placing",
+// "grace"), or "" when it is idle: the one decision GET /ping is made from.
+func (d *Daemon) BusyReason() string { return d.busyReason() }

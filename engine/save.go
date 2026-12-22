@@ -94,7 +94,7 @@ func (e *Engine) Save(ctx context.Context, reason string) (SaveResult, error) {
 		return res, err
 	}
 	remote := e.d.Remote.gitws()
-	pushed, perr := g.PushTo(pctx, e.root, remote)
+	pushed, perr := g.PushToBranch(pctx, e.root, remote, e.d.SaveBranch)
 	if perr != nil {
 		if head := gitws.RemoteHeadOf(perr); fault.HasCode(perr, gitws.CodePushRejected) && head != "" {
 			// where the two stand, from what is here: nothing is fetched
@@ -106,6 +106,10 @@ func (e *Engine) Save(ctx context.Context, reason string) (SaveResult, error) {
 	}
 	res.Pushed = !pushed.UpToDate
 	res.Branch = pushed.Branch
+	if e.d.SaveBranch != "" {
+		// the branch stays the workspace's own: the save went to the ref its own name says
+		res.Branch, res.SaveBranch = st.Branch, pushed.Branch
+	}
 	res.BranchSaved = cerr == nil
 	// what the tree holds now: a process that was running, or another call,
 	// may have written since the checkpoint
@@ -150,6 +154,10 @@ type SaveResult struct {
 	// Branch is the workspace's branch and Head the commit the tree is at
 	// after the save's checkpoint: what the remote's branch is at when Saved.
 	Branch, Head string
+	// SaveBranch is the ref the save went to where the workspace has one
+	// (Config.SaveBranch), "" where it went to the workspace's branch. BranchSaved,
+	// Pushed and Diverged speak of that ref.
+	SaveBranch string
 	// Checkpoint says a commit was made, Pushed that something was sent. A
 	// tree that is clean and already on the remote is neither, and is Saved.
 	Checkpoint, Pushed bool

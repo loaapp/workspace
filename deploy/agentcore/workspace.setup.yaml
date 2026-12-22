@@ -10,3 +10,7 @@ setup: first_call
 root: /srv/workspace/app
 data: /var/lib/workspace
 sandbox: bubblewrap
+
+# What a command is given as its PATH: the Rust toolchain of the image built with
+# TOOLCHAIN=rust (a directory that a lean image does not have is harmless here).
+path: /opt/rust/bin:/usr/local/bin:/usr/bin:/bin

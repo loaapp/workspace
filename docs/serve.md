@@ -16,6 +16,7 @@ is said, each naming its setting.
 
 ```yaml
 platform:                      # unset (a machine a person owns), agentcore or container (see "Platform agentcore", "Platform container")
+idle_grace:                    # platform agentcore only: how long /ping says HealthyBusy after a tool call (default 2m; negative: none)
 setup:                         # unset (the workspace is there), or first_call: the root is empty and the embedder's first call places it (see "Setup at first use")
 root: /srv/work/app            # the workspace: a directory holding one repository
 data: /var/lib/workspace       # the daemon's own; never inside root, nor root inside it
@@ -257,11 +258,40 @@ On `platform: agentcore` only, one path is answered without the token: `GET /pin
 `HEAD`), at the root whatever the MCP path is. Without the platform it is asked for the
 token like any other request. It is the liveness check of Amazon Bedrock AgentCore Runtime, which
 asks it of an MCP server and ends a session it finds idle; it answers 200 with
-`{"status":"Healthy"}`, or `{"status":"HealthyBusy"}` while a background process runs
-or a tool call is in flight, so a long command keeps its session, and adds
+`{"status":"Healthy"}`, or `{"status":"HealthyBusy"}` while the daemon has work that should
+keep its session (the list below), and adds
 `time_of_last_update`, the daemon's clock at the last change of that status. It says
-nothing else, and it is not recorded. Any other method or path is asked for the token as
+nothing else, and it is not recorded. `time_of_last_update` is part of the form AgentCore's contract
+describes, so it stays; and because the answer needs no token, anyone who can reach the port sees
+whether the daemon is busy and, from the time, roughly when its status last changed: for a daemon
+that is working, about when its last tool call ended plus the grace. A caller without the token
+cannot start the grace, count as work or keep a session alive. Any other method or path is asked for the token as
 before.
+
+One function decides it, and the daemon is busy while any of these holds:
+
+- a call is in flight: any request that carries the token and is not a `GET` or `HEAD`: a
+  tool call or any other MCP message, the save (`POST`), the setup (`PUT`, including its check of
+  the credential before the placement is marked as working), from the moment the daemon has the
+  request until its handler returns. The `GET` that holds a stream open and the status long
+  poll are not work;
+- a background process runs;
+- the workspace is being placed or proved (`PUT /control/setup`, "Setup at first use");
+- a tool call (`tools/call`) ended less than the grace ago: `idle_grace` (default `2m`, at most `8h`, a
+  negative time such as `-1s` turns it off), so that an agent that is thinking between two
+  calls is not taken for idle by a runtime whose idle timeout is shorter than its pause. Only a
+  tool call starts it, not `initialize`, the list of tools, a notification, a control route or a ping, and a daemon that has had no
+  call has none. `idle_grace` is a fault off `platform: agentcore`: no other platform
+  serves `/ping`, and there it is asked for the token like any other request and reaches
+  the MCP server, which answers no ping.
+
+The grace is read from the daemon's own clock: it ends exactly `idle_grace` after the last
+tool call ended, and a call that starts before then keeps the daemon busy as any call does and
+starts the grace again when it ends. The grace is what the daemon says, and the runtime's idle
+timeout (`idleRuntimeSessionTimeout`, at least 60s) is the runtime's: how the runtime counts
+its idle time from a `Healthy` answer has not been measured here, so choose a grace
+longer than the longest pause an agent makes between two calls, and leave the runtime's
+timeout at or above the grace.
 
 A call counts as in flight until the daemon's handler for it returns, which is a moment after the
 reply has been written: a ping made right after a reply can still say `HealthyBusy`, and the
@@ -320,14 +350,15 @@ start; one that something is listening on stops the start.
 ## Platform agentcore
 
 `platform: agentcore` runs the daemon inside Amazon Bedrock AgentCore Runtime, with
-nothing in front of it (`deploy/agentcore/`, `docs/notes/2026-11-20-report-agentcore-experiment.md`).
+nothing in front of it (`deploy/agentcore/`, `docs/agentcore.md`, `docs/notes/2026-11-20-report-agentcore-experiment.md`).
 It is the one setting that makes what is AgentCore's come into play; with it unset every
 rule on this page is as written. It changes five things and nothing else:
 
 - `listen` defaults to `0.0.0.0:8000`, the port AgentCore reaches an MCP server on, and may
   be any `host:port`. A Unix socket is refused there. Without the platform the daemon
   listens on loopback only.
-- `GET /ping` is answered without the token (see "The token").
+- `GET /ping` is answered without the token, and says `HealthyBusy` while there is work and
+  for `idle_grace` after a tool call (see "The token").
 - `token_header` defaults to `X-Workspace-Token`, and stays settable.
 - The MCP handler does not refuse a request whose `Host` is not a loopback name. AgentCore
   forwards the caller's `Host`, and the library's protection against DNS rebinding would
@@ -471,6 +502,9 @@ PUT /control/setup
  "allow": ["registry.npmjs.org"],
  "limits": {"quota_bytes": 0, "shell": {"kill_after": "0s", "max_timeout": "600s"}},
  "push": "branch",
+ "save_branch": "arbor/save/s_12/api",
+ "deny_read": ["customers/**", "*.dump"],
+ "protect": ["deploy.yaml", ".release"],
  "existing_branch": "open",
  "token_sha256": "<64 hexadecimal characters>",
  "credential": {"remote": "https://github.com/acme/app.git", "token": "<bare token>",
@@ -486,9 +520,43 @@ part and which says nothing of its value. Nothing is done until the whole spec f
   name: a branch of the remote, a tag or a commit (the remote's default branch when left out).
   `branch` is the workspace's own branch, the one `git_push` and a save push; it may not be the
   ref it begins from.
+- <a id="save_branch"></a>`save_branch`, optional, is the ref a **save** pushes to instead of `branch`
+  (`docs/decisions/2026-12-19-decision-save-branch.md`). **A save is not reviewed work**: it
+  commits what the tree holds and sends it, whether or not a person or a policy ever approved it,
+  so where `save_branch` is set a save writes `refs/heads/<save_branch>` and **never** `branch`;
+  the branch somebody consumes is written only by `git_push` (the push the policy allows, and an
+  embedder approves). Empty or absent: a save pushes `branch`, exactly as before. It is a
+  branch name of its own: not `branch`, not `ref`, not the remote's default branch, no option and
+  nothing git cannot be given (`req.invalid.params`, `details.field` `save_branch`); it is part of
+  the spec's identity (another is `409 conflict.setup_differs` naming `save_branch`, and a spec
+  with none is not one that had some). `git_push` still writes `branch`, and where `save_branch` is set a
+  `git_push` that succeeded also moves the save ref to the pushed commit (a fast-forward through the same gated push and
+  guards, never forced), so the save ref is never older than a push and a rebuild never begins from older work; a save ref that
+  has diverged from the pushed commit is left alone and the push still succeeds (`git_push`'s result says
+  `save_left_alone`). It writes nothing else.
 - `author` is who the workspace's commits are by. `allow`, `limits.shell` and `limits.quota_bytes`
   replace the configuration's `allow`, `shell` and the engine's quota where they are given.
   `push` is `branch` or `none` (the default), as `git.push`.
+- <a id="the-policy-a-spec-may-add"></a>**The policy a spec may add**: `deny_read`, patterns of paths no tool and no command
+  reads and no commit or push carries (the engine's own matcher: the built-in `.env*`, `*.pem`,
+  `*.key` and `id_*` always apply, and a hidden path wins over a protected one), and `protect`,
+  names of files and directories no tool and no command writes, at any depth (names, as the
+  configuration's `protect` takes them: not a path and not a pattern). The spec **only adds**: what the
+  configuration's `deny_read` and `protect` hide and protect is hidden and protected whatever the
+  spec says, and a spec has no way to remove an entry or to name the built-in ones away. Both
+  are in force from the engine's first moment: the engine is built over the policy after the
+  clone and before the MCP route opens, so no call is ever served that sees a path the spec hides.
+  Both are part of the spec's identity: the same policy in another order, or with an entry twice,
+  is the same setup (a list is kept sorted, once each, and none sent is none; an entry is composed, NFC, as the engine reads it, and for a
+  pattern a leading slash where another slash anchors it anyway, and a trailing slash, are dropped. A pattern in another case is another entry:
+  whether the two match the same files is the volume's to say, and the daemon does not guess); another is
+  `409 conflict.setup_differs`, naming `deny_read` or `protect` and no value. At most 128 entries of at most 256
+  characters each; a pattern the engine does not read, an empty entry, an entry with white space before or after it (it would
+  match nothing, and is refused, not trimmed), an entry with a double quote or a control character in it (which a sandbox's profile
+  could not hold: `docs/embedders.md`) or a name that is a path is a 400 naming the field and saying no value. The record keeps them with the spec, so a restart
+  serves the same policy with no new setup. The spec carries no `check`: the engine's per-language
+  check is not run by the tools of `workspace/1` (`docs/workspace-1.md` §6.3), and a call that
+  wants one brings it as its own `check`.
 - `existing_branch` is `refuse` (the default when it is left out) or `open`. A remote that already
   has the branch makes the placement fail `conflict.branch_exists` under `refuse`, whose `next` says
   to send `open` to resume it; under `open` the tree opens at the branch's head (`opened_from:
@@ -497,6 +565,13 @@ part and which says nothing of its value. Nothing is done until the whole spec f
   rebuild for an embedder that owns the branch name. It is an instruction for a placement, read at each one, and no part of the spec's identity (the record keeps the last used): a workspace that was ready, whose tree is gone, takes the same spec with `open` where `refuse` failed `branch_exists`. Where the
   remote's HEAD names no branch the default cannot be known: a branch the remote has is then refused
   under `open` too (it may be the default), and refused with `branch_exists` under `refuse`.
+  **Where the spec has a `save_branch`**, the work to resume is looked for there first: under `open` the
+  tree opens at the head of the remote's `save_branch` if it has one (`opened_from: save_branch`),
+  else at the head of `branch` if it has that (`opened_from: remote_branch`), else at the ref
+  (`opened_from: ref`); under `refuse` the remote's having either one fails the placement
+  `conflict.branch_exists` (`details.field` `branch` or `save_branch`): a fresh workspace never
+  adopts a save. When a tree was restored, the status says `restored: {"from": "<the ref used>",
+  "at": "<its head>"}`, and `workspace` says `restored` with `from` that ref.
 - `token_sha256`, optional, is the SHA-256 of the token callers present from now on, in place of
   the start's: a pool of identical hosts shares only the token of their start, and each session
   is given a token of its own. It is kept where the start's hash is, as the hash and no more, and
@@ -517,9 +592,10 @@ part and which says nothing of its value. Nothing is done until the whole spec f
   anyone may, and a remote that asks for a credential then fails the placement
   (`needs.credential`).
 - **What a spec cannot set** is the confinement, which the daemon proves and the image's owner
-  decides: `sandbox`, `listen`, `data`, `root`, `hide`, `protect`, `deny_read`, `held_commands`,
+  decides: `sandbox`, `listen`, `data`, `root`, `hide`, `held_commands`,
   `secrets`, `platform`. A spec that names one is refused whole, saying which, and nothing is done.
-  (`deny_read` and `protect` belong to the image: what a spec could unhide, a spec could steal.)
+  (`deny_read` and `protect` are not among them since the spec may add to them, see above; it
+  can never take away what the image set, so what a spec could unhide stays hidden.)
   Two things are the token holder's, and the image cannot cap them: `allow` is the one spec field that
   widens what a command reaches (the hosts it names are reached through the proxy, whatever the image's
   own list says), and `remote` is whatever https host the holder names, which the daemon then clones from.
@@ -589,6 +665,8 @@ branch opened (and, where it opened at a branch the remote already had, the fact
 
 ```
 {"engine_version": "v0.12.0", "contract": "workspace/1", "state": "ready", "branch": "arbor/s_12/api", "opened_from": "ref"}
+{"engine_version": "v0.13.4", "contract": "workspace/1", "state": "ready", "branch": "arbor/s_12/api", "opened_from": "save_branch",
+ "restored": {"from": "arbor/save/s_12/api", "at": "<commit>"}}
 ```
 
 `engine_version` and `contract` are in every answer, in every state, and do not change while the
@@ -598,6 +676,13 @@ no stamped version, `dev`; a pre-release build of the release workflow says `dry
 embedder that links the engine at one version compares it with this and refuses a host that
 differs (`dev` and `dryrun-` are never a release: refuse them unless the embedder is a test).
 `contract` is the contract the daemon serves, `workspace/1`.
+
+`policy`, once a spec is taken, is the shape of the policy in force: `{"deny_read": {"configured": n,
+"spec": m}, "protect": {"configured": n, "spec": m}}`, how many entries the configuration holds and
+how many the spec added. It is counts and never a pattern or a name: what a hidden path is called is
+itself what is hidden, and nothing else in the daemon names one to anyone, so the status does not
+either, even though it is only the token's bearer who reads it (the bearer sent them and knows
+them; the status says they are in force). It is left out while nothing is placed.
 
 `state` is `unplaced`, `placing`, `proving` (the clone is there and the confinement is being
 tried), `ready` (the MCP route is open) or `failed`, which carries `refusal`: the contract's
@@ -619,8 +704,9 @@ could …"; the same spec sent again tries the proof again.
 3. `GET /control/status?wait=25s` until `ready` (or `failed`: read `refusal`, and `PUT` again).
 4. Connect to `/mcp`. While it answers 503 with a `state`, it is not ready; the conformance
    checker says so (exit 7) and not "unreachable".
-5. `POST /control/save` on a cadence and before the host stops. A new host is built from the
-   branch it pushed: the same spec **with `existing_branch: "open"`** (under the default `refuse` the placement fails `conflict.branch_exists`, saying so), and `workspace` says `restored` (the tree opened at the head of the remote's branch of that name), with what a save never carries. An embedder that owns the branch name sends `open` from the first call: with no such branch yet the tree begins at the ref.
+5. `POST /control/save` on a cadence and before the host stops. Where work must be reviewed before it lands on the
+   branch, set `save_branch` in the spec: saves then go to that ref and only an approved `git_push` writes the branch. A new host is built from the
+   ref a save wrote (the save branch first, else the branch): the same spec **with `existing_branch: "open"`** (under the default `refuse` the placement fails `conflict.branch_exists`, saying so), and `workspace` says `restored` (the tree opened at the head of the remote's branch of that name), with what a save never carries. An embedder that owns the branch name sends `open` from the first call: with no such branch yet the tree begins at the ref.
 
 ## Control routes
 
@@ -648,9 +734,10 @@ does not know it; `/mcp` is as it was. The reasons are in
 
 ### `POST /control/save`
 
-Commit what the tree holds and push the workspace's own branch, so that work outlives its
-host: an embedder calls it before it stops the machine and on a cadence, and a new host is
-rebuilt from the remote alone.
+Commit what the tree holds and push the workspace's own branch (or, where the setup named a
+`save_branch`, that ref and never the branch: a save is not reviewed work), so that work
+outlives its host: an embedder calls it before it stops the machine and on a cadence, and a
+new host is rebuilt from the remote alone.
 
 ```
 POST /control/save
@@ -687,7 +774,9 @@ by git's own index lock, as a checkpoint is):
    (a daemon started on a detached head has none, and every save is refused, saying so); the
    tree's head must be on it, and a head on another, or on none, is refused with nothing
    committed.
-   It never forces, and takes no branch from the request, so it is no general push. It
+   Where the setup named a `save_branch` the push goes to that ref instead (`HEAD` to
+   `refs/heads/<save_branch>`, judged against what the remote has there, never forced), and the
+   workspace's branch is not written, not even to be created. It never forces, and takes no branch from the request, so it is no general push. It
    needs a credential and not `git.push: branch`: a workspace whose model may push nothing
    (`git.push: none`, no `git_push` listed) is still saved by its embedder. Snapshot refs
    (`refs/workspace/*`) are not sent: they hold whole trees, untracked files included, and
@@ -703,7 +792,10 @@ by git's own index lock, as a checkpoint is):
  "not_saved": ["<path> (<change>): <why>", "ignored files: ...", "the snapshots ...", "..."]}
 ```
 
-`branch_saved` is that the remote's branch is at `head`. `saved` is more: that, besides,
+`branch_saved` is that the remote's branch is at `head`; where the answer has `save_branch` (the
+setup named one), it is that ref, which `save_branch` names, that is at `head`, and `branch` is still
+the workspace's own, which the save did not write. `save_branch` is absent where the save went to the
+branch. `saved` is more: that, besides,
 **nothing was left out and the tree changed
 by nothing after the checkpoint** (after the push the tree is read again; a process still
 running, or another call, may have written: `changed_during` counts such paths and `not_saved`

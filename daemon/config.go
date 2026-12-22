@@ -44,6 +44,14 @@ type Config struct {
 	// Host check of its own (allowed_hosts) in place of AgentCore's front
 	// door. It brings nothing else of AgentCore's.
 	Platform string `yaml:"platform"`
+	// IdleGrace is, with platform agentcore only, how long GET /ping keeps
+	// saying HealthyBusy after the last tool call, so that an agent that is
+	// thinking between two calls is not taken for idle by a host that ends
+	// a session it finds idle (docs/serve.md, "Platform agentcore"). Empty,
+	// the default: 2m. A negative time (-1s) turns the grace off. At most
+	// 8h, the longest idle time the host allows. Without the platform it is
+	// a fault.
+	IdleGrace time.Duration `yaml:"idle_grace"`
 	// AllowedHosts is, with platform container only, the host names a
 	// request's Host may carry, whatever the port: the published port is the
 	// host's and not the container's. Names, never a pattern. Left out, it is
@@ -134,6 +142,9 @@ type Config struct {
 	// quota is the bytes the tree may hold, from a spec's limits (0: the
 	// engine's default). It is no setting of the file.
 	quota int64
+	// saveBranch is the ref a save pushes to, from a spec (""): the workspace's
+	// own branch is then never written by a save.
+	saveBranch string
 }
 
 // Author is who the workspace's commits are by.
@@ -241,6 +252,27 @@ func allowedHostFault(name string) string {
 // AgentCore says the configuration is for Amazon Bedrock AgentCore Runtime.
 func (c Config) AgentCore() bool { return c.Platform == PlatformAgentCore }
 
+// DefaultIdleGrace is how long after its last tool call the daemon on
+// platform agentcore still says it is busy, where idle_grace is not given.
+const DefaultIdleGrace = 2 * time.Minute
+
+// maxIdleGrace is the longest idle_grace: the longest idle time the host
+// allows a session.
+const maxIdleGrace = 8 * time.Hour
+
+// Grace is the time GET /ping keeps saying HealthyBusy after the last tool
+// call: idle_grace, its default where it is not given, none where it is
+// negative.
+func (c Config) Grace() time.Duration {
+	switch {
+	case c.IdleGrace == 0:
+		return DefaultIdleGrace
+	case c.IdleGrace < 0:
+		return 0
+	}
+	return c.IdleGrace
+}
+
 // The values of held_commands.
 const (
 	HeldRun    = "run"
@@ -335,6 +367,12 @@ func (c Config) validate() error {
 	bad := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
 	if c.Platform != "" && !c.AgentCore() && !c.Container() {
 		bad("platform: %q is not known; leave it out, or %s or %s", c.Platform, PlatformAgentCore, PlatformContainer)
+	}
+	if c.IdleGrace != 0 && !c.AgentCore() {
+		bad("idle_grace: it is for platform %s, which is the one that is pinged", PlatformAgentCore)
+	}
+	if c.IdleGrace > maxIdleGrace {
+		bad("idle_grace: at most %s", maxIdleGrace)
 	}
 	switch c.Setup {
 	case "":

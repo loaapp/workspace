@@ -11,6 +11,7 @@ const (
 	ToolGitStatus = "git_status"
 	ToolGitLog    = "git_log"
 	ToolGitCommit = "git_commit"
+	ToolGitReset  = "git_reset"
 )
 
 // The bounds of the git tools (§6.5).
@@ -123,11 +124,41 @@ func GitCommit() tool.Def {
 	}
 }
 
+// GitReset is the definition of `git_reset` (§6.5). Arbor's module calls the
+// same operation `checkout`.
+func GitReset() tool.Def {
+	return tool.Def{
+		Name: ToolGitReset,
+		Input: object(props{
+			"repo": repo(),
+			"ref":  str("The commit, branch, tag or checkpoint to move the branch to. A snapshot is not one: put a snapshot back with `restore_files`."),
+		}, "ref"),
+		Output: object(props{
+			"repo":       str("The repository, as a path in the workspace."),
+			"branch":     str("The branch the tree is on. It is the same branch as before: only where it points moved."),
+			"head":       str("The commit the branch and the tree are at now: the one `ref` names."),
+			"previous":   str("The commit the branch was at before the call."),
+			"checkpoint": str("The commit that kept the work the tree held that no commit had, made first; left out when the tree was clean."),
+			"saved":      str("The ref that keeps the commits the branch moved off, `refs/workspace/saved/...`, which no commit of the branch reaches any more; left out when `ref` is a descendant of where the branch was."),
+			"dirty":      boolean("True when the tree still differs from the head: a path the workspace's configuration hides or protects that git does not carry."),
+		}, "repo", "branch", "head", "previous", "dirty"),
+		Hints: tool.Hints{Destructive: true},
+	}
+}
+
 // The gated tools of §6.5: the server uses a credential the caller never
-// holds.
+// holds. `git_push_plan` reads what a push would send with the push's
+// credential and sends nothing.
 const (
-	ToolGitFetch = "git_fetch"
-	ToolGitPush  = "git_push"
+	ToolGitFetch    = "git_fetch"
+	ToolGitPush     = "git_push"
+	ToolGitPushPlan = "git_push_plan"
+)
+
+// The bounds of `git_push_plan`'s lists (§6.5).
+const (
+	PushPlanCommits = 50
+	PushPlanFiles   = 100
 )
 
 // GitOperations are the git operations a `git` secret is used for, named by
@@ -166,12 +197,52 @@ func GitPush() tool.Def {
 		Name:  ToolGitPush,
 		Input: object(props{"repo": repo()}),
 		Output: object(props{
-			"remote": str("The remote that was pushed to, as the workspace's owner named it."),
-			"branch": str("The branch that was pushed, to the branch of the same name."),
-			"head":   str("The commit the remote's branch is at now."),
-			"pushed": boolean("True when the push moved the remote's branch. False when it was at `head` already."),
+			"remote":          str("The remote that was pushed to, as the workspace's owner named it."),
+			"branch":          str("The branch that was pushed, to the branch of the same name."),
+			"head":            str("The commit the remote's branch is at now."),
+			"pushed":          boolean("True when the push moved the remote's branch. False when it was at `head` already."),
+			"save_branch":     str("The ref the workspace's saves go to, where its owner set one: a push also moves it to `head`. Left out where there is none."),
+			"save_moved":      boolean("True when this push moved that ref to `head`. Left out when it did not (it was there already, or it was left alone)."),
+			"save_left_alone": str("Why that ref was not moved: it had diverged from `head`, or the push to it could not be made. The push of the branch succeeded either way. Left out when it was moved or was there already."),
 		}, "remote", "branch", "head", "pushed"),
 		Hints:           reaches,
+		TakesCredential: true,
+	}
+}
+
+// GitPushPlan is the definition of `git_push_plan` (§6.5).
+func GitPushPlan() tool.Def {
+	return tool.Def{
+		Name:  ToolGitPushPlan,
+		Input: object(props{"repo": repo()}),
+		Output: object(props{
+			"remote":      str("The remote the push would go to, as the workspace's owner named it."),
+			"branch":      str("The branch that would be pushed, to the branch of the same name."),
+			"head":        str("The commit that would be pushed."),
+			"remote_head": str("The commit the remote's branch is at; left out when the remote has no such branch."),
+			"up_to_date":  boolean("True when the remote's branch is at `head` already: nothing would be sent."),
+			"would_push":  boolean("True when `git_push` would send these commits. False when it would be refused (`refused` says why) or when there is nothing to send."),
+			"commits": array(fmt.Sprintf("The commits the push would send, the newest first, at most %d. Empty when `refused` says the remote has commits this branch lacks (no base is known to count from, though commits may be pending), and when `up_to_date`.", PushPlanCommits), object(props{
+				"commit":  str("The commit's hash."),
+				"subject": str("The first line of its message."),
+			}, "commit", "subject")),
+			"commit_total": integer("How many commits the push would send in all.", 0),
+			"files": array(fmt.Sprintf("The files the push would change on the remote, those the push would be refused for first, at most %d. A path the workspace's configuration hides is never listed.", PushPlanFiles), object(props{
+				"path":      str("The file, relative to the repository."),
+				"change":    enum("What the push does to it.", "added", "changed", "deleted"),
+				"protected": boolean("True when it is a protected path the push would be refused for."),
+				"why":       str("Why it is protected; left out for a path that is not."),
+			}, "path", "change", "protected")),
+			"file_total": integer("How many files the push would change in all, the hidden ones included.", 0),
+			"hidden":     integer("How many of them the workspace's configuration hides from every tool: they are not in `files`, and no name is given. Left out when none.", 1),
+			"refused": described("Present when `git_push` would be refused for these commits: what it would answer, in its own words. Left out otherwise.", object(props{
+				"code":   str("The refusal's code, as `git_push` would answer it."),
+				"reason": str("Why the push would be refused."),
+				"now":    str("What is true now."),
+				"next":   str("The call that works next."),
+			}, "code", "reason", "now", "next")),
+		}, "remote", "branch", "head", "up_to_date", "would_push", "commits", "commit_total", "files", "file_total"),
+		Hints:           tool.Hints{ReadOnly: true, Idempotent: true, OpenWorld: true},
 		TakesCredential: true,
 	}
 }

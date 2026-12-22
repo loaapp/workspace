@@ -259,6 +259,9 @@ type denyRule struct {
 }
 
 func compileDeny(g string, fold bool) (denyRule, error) {
+	if why := PatternFault(g); why != "" {
+		return denyRule{}, fmt.Errorf("the pattern is not one a policy takes: %s", why)
+	}
 	// rules and paths are compared composed (NFC), whichever form either is in
 	p := norm.NFC.String(strings.TrimSuffix(strings.TrimPrefix(g, "/"), "/"))
 	anchored := strings.HasPrefix(g, "/") || strings.Contains(p, "/")
@@ -302,7 +305,61 @@ func matchDeny(rules []denyRule, rel string) (string, bool) {
 // (Options.Protected): the name of a file or a directory, with no path
 // separator and nothing a glob would read.
 func ProtectedName(name string) bool {
-	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\*?[]{}\x00")
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\*?[]{}\x00") && PatternFault(name) == ""
+}
+
+// PatternFault says why a name or a glob of the policy (a deny_read pattern,
+// a protected name) is one the engine will not take, "" when it is fit. A
+// double quote and a control character (a newline, a NUL) are refused: the
+// sandbox writes these strings into the profile or the arguments of the
+// program that confines a command, where a quote ends a pattern and what
+// follows is read as the profile's own rules.
+func PatternFault(s string) string {
+	switch {
+	case strings.Contains(s, `"`):
+		return "it holds a double quote"
+	case strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0:
+		return "it holds a control character"
+	case classFault(s):
+		return "it has a bracket class with a bracket, a backslash or a group opener in it, which the sandbox's regular expression and the tool layer's would read differently"
+	}
+	return ""
+}
+
+// classFault says a glob has a class ([...]) whose content a POSIX regular
+// expression and Go's read differently: a `]` (as the first character
+// too), a `[`, a backslash, or `(?:`. The classes are found as the glob
+// compiler finds them; a bracket that opens no class is a literal and is fine.
+func classFault(g string) bool {
+	rs := []rune(g)
+	for i := 0; i < len(rs); i++ {
+		switch rs[i] {
+		case '\\':
+			i++
+		case '[':
+			start := i + 1
+			end := start
+			if end < len(rs) && (rs[end] == '!' || rs[end] == '^') {
+				end++
+			}
+			body := end
+			if end < len(rs) && rs[end] == ']' {
+				end++
+			}
+			for end < len(rs) && rs[end] != ']' {
+				end++
+			}
+			if end >= len(rs) {
+				continue // no class: a literal bracket
+			}
+			class := string(rs[body : end+0])
+			if strings.ContainsAny(class, "[\\") || strings.Contains(class, "(?:") || (body < len(rs) && rs[body] == ']') {
+				return true
+			}
+			i = end
+		}
+	}
+	return false
 }
 
 // ProtectedNames is the protected list as path segments (the write rule of
@@ -327,8 +384,8 @@ func HiddenMatcher(globs []string) (func(rel string) (rule string, ok bool), err
 	for _, g := range append(DefaultDenyRead(), globs...) {
 		r, err := compileDeny(g, true)
 		if err != nil {
-			return nil, fault.Invalid(fmt.Sprintf("the deny_read glob %q does not parse: %v", g, err),
-				fault.FieldDetail("deny_read", "glob", g))
+			return nil, fault.Invalid("a deny_read glob does not parse: "+err.Error(),
+				fault.FieldDetail("deny_read", "glob", "a glob the engine reads"))
 		}
 		rules = append(rules, r)
 	}

@@ -99,6 +99,8 @@ what.
 
 ## 6. What it left out
 
+- Saves to a ref other than the branch: built since (`docs/decisions/2026-12-19-decision-save-branch.md`).
+
 - Setup at first use, a status route, rebuilding a workspace from a saved branch and a
   `restored` field: built since (`docs/decisions/2026-12-15-decision-setup.md`). Trailers on
   the checkpoint's commit are not.

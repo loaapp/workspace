@@ -10,6 +10,7 @@ before 2026-11-14 keep their names.
 |---|---|---|
 | `decisions/2026-12-15-decision-deny-read-git.md`: a path the owner hides from reading is never committed or pushed by the workspace | decision | built |
 | `decisions/2026-12-15-decision-save.md`: saving a workspace so that work outlives its host: a control route and not a tool, the branch only, what is left out and what never travels | decision | built |
+| `decisions/2026-12-19-decision-save-branch.md`: a save goes to a ref of its own (`save_branch`) and never writes the branch, which only an approved push writes; a rebuild restores from the save first | decision | built |
 | `decisions/2026-12-15-decision-setup.md`: placing a workspace at the embedder's first call: a spec at `PUT /control/setup`, a plain clone, a status that long-polls, a 503 with no list until it is ready, `restored` | decision | built |
 | `decisions/2026-12-15-decision-caller-credential.md`: a git credential the caller supplies with the call, for `git_fetch` and `git_push`; the maintainer's exception to "a node's secrets are never sent to a workspace host" | decision | built |
 | `notes/2026-12-15-report-docker-spike.md`: the daemon in a Docker container with no capability: the least seccomp and `/proc` setting, and `platform: container` run behind a published port (conformance, escape attempts, limits, a restart); `../deploy/docker/` | report | stands |
@@ -36,7 +37,9 @@ before 2026-11-14 keep their names.
 |---|---|
 | `workspace-1.md` | The contract, `workspace/1`, and the checker's table |
 | `serve.md` | `workspace serve`: the daemon as it is built |
+| `agentcore.md` | the daemon as an image for Amazon Bedrock AgentCore Runtime: its build, and what the confinement can and cannot use inside the microVM |
 | `getting-started.md` | From nothing to a pushed change: install, connect Claude Code, do a task, push |
 | `install.md` | Installing the daemon on a machine |
 | `embedders.md` | What the three users need from the engine |
 | `practices.md` | How work is done here |
+| `bugs.md` | The open defects, each with how to see it and what it lets a command do |

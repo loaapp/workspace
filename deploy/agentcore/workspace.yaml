@@ -1,4 +1,5 @@
-# The Workspace daemon's configuration inside Amazon Bedrock AgentCore Runtime
+# The Workspace daemon's configuration inside Amazon Bedrock AgentCore Runtime,
+# for WORKSPACE_SETUP=local: a repository made in the image, for trying it
 # (docs/serve.md, "Platform agentcore"). The platform sets the listen address
 # (0.0.0.0:8000), the token header (X-Workspace-Token) and GET /ping.
 platform: agentcore
@@ -7,18 +8,10 @@ root: /srv/workspace/app
 data: /var/lib/workspace
 sandbox: bubblewrap
 
+# What a command is given as its PATH: the Rust toolchain of the image built with
+# TOOLCHAIN=rust (a directory that a lean image does not have is harmless here).
+path: /opt/rust/bin:/usr/local/bin:/usr/bin:/bin
+
 author:
   name: Workspace
   email: workspace@example.invalid
-
-# The remote is a placeholder: start.sh puts WORKSPACE_REMOTE in its place
-# before the daemon starts.
-git:
-  remote: https://github.com/OWNER/REPOSITORY.git
-  credential: git
-  push: branch
-
-# start.sh sets the secret `git` here from AWS Secrets Manager.
-secrets:
-  source: file
-  dir: /etc/workspace/secrets

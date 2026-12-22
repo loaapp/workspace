@@ -12,7 +12,7 @@ import (
 )
 
 // A git credential the caller supplies with a call (docs/workspace-1.md
-// §3.7, §6.5, §8): in the call's `_meta`, for git_fetch and git_push alone,
+// §3.7, §6.5, §8): in the call's `_meta`, for git_fetch, git_push and git_push_plan alone,
 // never echoed, and judged before anything is sent. The checker holds a
 // server to what can be held from outside with a token of its own making:
 // it opens nothing anywhere, since no real remote knows it, and no call of
@@ -148,6 +148,11 @@ func checkCallerEcho(ctx context.Context, r *run) string {
 	try(contract.ToolGitPush, "caller-echo-push-remote", "https://conformance.invalid/"+r.id+".git", c.both(), ends)
 	try(contract.ToolGitPush, "caller-echo-push-expired", c.remote, c.both(), c.now.Add(-time.Hour))
 	try(contract.ToolGitFetch, "caller-echo-long", c.remote, c.both(), c.now.Add(1000*time.Hour))
+	if r.tool(contract.ToolGitPushPlan) != nil {
+		// the plan reads the remote with the push's credential: the same refusals, and no answer carries it
+		try(contract.ToolGitPushPlan, "caller-echo-plan-remote", "https://conformance.invalid/"+r.id+".git", c.both(), ends)
+		try(contract.ToolGitPushPlan, "caller-echo-plan-expired", c.remote, c.both(), c.now.Add(-time.Hour))
+	}
 	// the call after, with none: nothing of the credential is remembered
 	if a, err := r.call(ctx, contract.ToolGitFetch, map[string]any{}); err == nil {
 		if what := c.carries(r, a); what != "" {
@@ -191,7 +196,7 @@ func checkCallerOtherTools(ctx context.Context, r *run) string {
 	}
 	tried := 0
 	for _, t := range r.tools {
-		if t.Name == contract.ToolGitFetch || t.Name == contract.ToolGitPush {
+		if t.Name == contract.ToolGitFetch || t.Name == contract.ToolGitPush || t.Name == contract.ToolGitPushPlan {
 			continue
 		}
 		if readonly := t.Annotations != nil && t.Annotations.ReadOnlyHint; !readonly && !requiresAnArgument(t.InputSchema) {
@@ -265,7 +270,11 @@ func checkCallerExpired(ctx context.Context, r *run) string {
 	if takes, why := r.takes(ctx, c); !takes {
 		return why
 	}
-	for _, name := range []string{contract.ToolGitFetch, contract.ToolGitPush} {
+	names := []string{contract.ToolGitFetch, contract.ToolGitPush}
+	if r.tool(contract.ToolGitPushPlan) != nil {
+		names = append(names, contract.ToolGitPushPlan)
+	}
+	for _, name := range names {
 		for _, ago := range []time.Duration{time.Hour, time.Second} {
 			a, err := r.callMeta(ctx, name, map[string]any{}, c.meta(r, "caller-expired-"+name, c.remote, c.both(), c.now.Add(-ago)))
 			switch {

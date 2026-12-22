@@ -29,9 +29,11 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/loaapp/workspace/engine/fault"
+	"github.com/loaapp/workspace/engine/files"
 )
 
 // The strategies (coding.sandbox, --coding-sandbox).
@@ -253,11 +255,29 @@ func resolve(p Policy) (resolved, error) {
 	}
 	for _, g := range p.DenyRead {
 		if _, err := globERE(g, false); err != nil {
-			return resolved{}, invalid(fmt.Sprintf("the deny_read glob %q does not parse: %v", g, err))
+			return resolved{}, invalid("a deny_read glob does not parse: " + err.Error())
+		}
+	}
+	for _, field := range []struct{ name, path string }{{"the proxy's socket", p.Network.Socket}, {"the ports' directory", p.Network.Ports}, {"the ports' mirror", p.Network.Mirror}} {
+		// each is a value of an argument or a path of the profile: absolute, and
+		// never one a flag could be taken for or a line could end in
+		if field.path != "" && (!filepath.IsAbs(field.path) || strings.ContainsAny(field.path, "\"\\") || strings.IndexFunc(field.path, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0) {
+			return resolved{}, invalid(fmt.Sprintf("%s is an absolute path with no quote, backslash or control character in it", field.name))
+		}
+	}
+	for _, n := range p.Protected {
+		if !files.ProtectedName(n) {
+			return resolved{}, invalid("a protected name is the name of a file or a directory, with no quote and no control character in it")
 		}
 	}
 	if p.Network.Proxy != "" && !strings.HasPrefix(p.Network.Proxy, "127.0.0.1:") {
 		return resolved{}, invalid(fmt.Sprintf("the proxy %q is not on loopback (127.0.0.1:<port>)", p.Network.Proxy))
+	}
+	if p.Network.Proxy != "" {
+		port := resolved{out}.proxyPort()
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return resolved{}, invalid("the proxy's port is not a port number")
+		}
 	}
 	return resolved{out}, nil
 }

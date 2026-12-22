@@ -343,9 +343,19 @@ type Pushed struct {
 // gated path), and refuses one the plan says the guard refuses (carry.go),
 // or one whose remote cannot be read.
 func (g *Git) PushTo(ctx context.Context, clone string, r Remote) (Pushed, error) {
+	return g.PushToBranch(ctx, clone, r, "")
+}
+
+// PushToBranch is PushTo to the branch dest of the remote, not the branch of
+// the same name: the commit the tree's branch is at goes to refs/heads/<dest>
+// and nowhere else, judged as a push of that branch is (what the remote has
+// there is what the plan compares with), never forced. An embedder saves work
+// to a ref of its own so that the branch somebody consumes is written only by
+// an approved push. dest "" is PushTo.
+func (g *Git) PushToBranch(ctx context.Context, clone string, r Remote, dest string) (Pushed, error) {
 	ctx = WithOperation(ctx, OperationPush)
 	r = askedOnce(r)
-	p, err := g.PlanPushTo(ctx, clone, r)
+	p, err := g.PlanPushToBranch(ctx, clone, r, dest)
 	if err != nil {
 		return Pushed{}, err
 	}
@@ -396,6 +406,13 @@ func askedOnce(r Remote) Remote {
 // as it judges, without pushing. What the remote has is read by the gated
 // path, as the push reads it.
 func (g *Git) PlanPushTo(ctx context.Context, clone string, r Remote) (PushPlan, error) {
+	return g.PlanPushToBranch(ctx, clone, r, "")
+}
+
+// PlanPushToBranch is the plan of PushToBranch: the commit the tree's branch
+// is at, judged against what the remote has at refs/heads/<dest> ("": the
+// branch of the same name).
+func (g *Git) PlanPushToBranch(ctx context.Context, clone string, r Remote, dest string) (PushPlan, error) {
 	ctx = WithOperation(ctx, OperationPush)
 	if err := r.Valid(); err != nil {
 		return PushPlan{}, err
@@ -435,6 +452,12 @@ func (g *Git) PlanPushTo(ctx context.Context, clone string, r Remote) (PushPlan,
 			return PushPlan{}, fault.New(CodePush, "the push sent nothing: what the remote holds could not be read: "+shown(strings.TrimSpace(string(ls.Stderr)+"\n"+string(ls.Stdout))))
 		}
 		return PushPlan{}, ferr
+	}
+	if dest != "" {
+		if err := refArg("branch", dest); err != nil {
+			return PushPlan{}, err
+		}
+		branch = dest
 	}
 	return g.plan(ctx, clone, r.URL, branch, head, remoteTips(string(ls.Stdout)))
 }

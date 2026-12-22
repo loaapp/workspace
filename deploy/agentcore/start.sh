@@ -1,107 +1,94 @@
 #!/bin/bash
 # The container's entrypoint, run as root. It makes what the daemon needs, then
-# starts the daemon as the workspace user with no capabilities.
+# starts the daemon as the workspace user, with no capability, no new
+# privilege and none of the runtime's cloud credentials.
 #
-# This boot-time setup is the interim. AgentCore keeps a warm pool: it starts
-# containers before a session claims them, so a secret set after the boot is
-# not seen, and what is read here is read once for a container that may wait
-# long for its session. With WORKSPACE_SETUP=first_call none of it is placed
-# here: no remote, no push credential, no clone, no branch. The root is left
-# empty and the daemon takes its workspace from the embedder's first call,
-# PUT /control/setup (docs/serve.md, "Setup at first use"). Whether AgentCore
-# forwards /control/* has not been measured.
+# AgentCore keeps a warm pool: it starts containers before a session claims
+# them, so nothing that belongs to a session can be read here. The workspace is
+# placed by the embedder's first call, PUT /control/setup (docs/serve.md,
+# "Setup at first use"), which carries the remote, the branch and a credential
+# made for that remote. Whether AgentCore forwards /control/* to the container
+# has not been measured (docs/agentcore.md).
 #
-# It logs what it did and never a value.
+# It logs what it did and never a value. Every step is checked: a step that
+# fails stops the entrypoint, and so the container, saying which.
 #
 # Environment:
-#   WORKSPACE_SETUP              first_call: place nothing here (see above)
-#   WORKSPACE_REMOTE             the repository's https URL (required, but with first_call)
-#   WORKSPACE_BRANCH             a branch to work on, made from the clone's (optional)
-#   WORKSPACE_GIT_SECRET         Secrets Manager secret holding the push credential
-#   WORKSPACE_TOKEN_HASH_SECRET  Secrets Manager secret holding the connection
-#                                token's hash, as a binary secret
-#   AWS_REGION                   set by AgentCore
-set -u
+#   WORKSPACE_TOKEN_HASH  the SHA-256 of the connection token, in lowercase hex
+#                         (required). A hash is no credential, but it is the
+#                         runtime's variable: every session of the runtime has it
+#   WORKSPACE_SETUP       first_call (the default): the root is left empty and the
+#                         first call places the workspace.
+#                         local: a repository of one commit is made here, with no
+#                         network and no secret, for trying the image
+#
+# The daemon needs no cloud credential: it is started with an empty
+# environment (`env -i`) and a PATH and a HOME of its own, so none of what the
+# runtime injects reaches it or a command it runs. What the runtime injects is
+# the AWS SDKs' own credential variables: AWS_ACCESS_KEY_ID,
+# AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_CONTAINER_CREDENTIALS_RELATIVE_URI,
+# AWS_CONTAINER_CREDENTIALS_FULL_URI, AWS_CONTAINER_AUTHORIZATION_TOKEN (and its
+# _FILE), AWS_WEB_IDENTITY_TOKEN_FILE, AWS_ROLE_ARN, and AWS_REGION and the rest
+# of the AWS_ family (source: the AWS SDKs' credential provider chain
+# documentation; which of them AgentCore sets in a container is not verified
+# here). An empty environment drops all of them and whatever else is named
+# differently.
+set -eu
 
 log() { echo "START $*"; }
 fail() { echo "START $*" >&2; exit 1; }
 
-as_ws=(setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all env HOME=/home/workspace)
-cfg=/etc/workspace/config/workspace.yaml
+as_ws=(setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs
+       env -i HOME=/home/workspace PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin)
 app=/srv/workspace/app
-setup=${WORKSPACE_SETUP:-}
+data=/var/lib/workspace
+
+setup=${WORKSPACE_SETUP:-first_call}
 case "$setup" in
-  "") ;;
   first_call) cfg=/etc/workspace/config/workspace.setup.yaml ;;
-  *) fail "WORKSPACE_SETUP is neither unset nor first_call" ;;
+  local) cfg=/etc/workspace/config/workspace.yaml ;;
+  *) fail "WORKSPACE_SETUP is neither first_call nor local" ;;
 esac
-# a variable that would have placed something is not silently ignored
-if [ "$setup" = first_call ]; then
-  for v in WORKSPACE_REMOTE WORKSPACE_BRANCH WORKSPACE_GIT_SECRET; do
-    [ -z "${!v:-}" ] || fail "$v is set, and WORKSPACE_SETUP=first_call places nothing here: the spec of the first call names the remote and the branch, and carries its own credential"
-  done
-fi
+
+# a variable of an earlier form of this image is refused, so that a deployer is not
+# left believing something is placed or read from it
+for v in WORKSPACE_REMOTE WORKSPACE_BRANCH WORKSPACE_GIT_SECRET WORKSPACE_TOKEN_HASH_SECRET; do
+  [ -z "${!v:-}" ] || fail "$v is set, and this image reads and places nothing from it: the first call's spec carries the remote, the branch and a credential, and the token's hash is WORKSPACE_TOKEN_HASH"
+done
+
+hash=${WORKSPACE_TOKEN_HASH:-}
+[ -n "$hash" ] || fail "WORKSPACE_TOKEN_HASH is not set"
+case "$hash" in
+  *[!0-9a-f]*) fail "WORKSPACE_TOKEN_HASH is not lowercase hex" ;;
+esac
+[ "${#hash}" -eq 64 ] || fail "WORKSPACE_TOKEN_HASH is not 64 hex characters"
 
 # bwrap's --disable-userns writes /proc/sys/user/max_user_namespaces, and
-# AgentCore mounts /proc/sys read-only.
-mount -o remount,bind,rw /proc/sys && log "/proc/sys made writable for bwrap's --disable-userns"
-
-install -d -m 0700 -o workspace -g workspace /etc/workspace/secrets
-install -d -m 0700 -o workspace -g workspace "$app"
-
-if [ "$setup" != first_call ]; then
-  [ -n "${WORKSPACE_REMOTE:-}" ] || fail "WORKSPACE_REMOTE is not set"
-  case "$WORKSPACE_REMOTE" in
-    https://*[\|\&\\\ ]*) fail "WORKSPACE_REMOTE has a character the configuration cannot take" ;;
-    https://*) ;;
-    *) fail "WORKSPACE_REMOTE is not an https URL" ;;
-  esac
-  # The configuration holds a placeholder for the remote; the file is the
-  # daemon's, read-only to the workspace user, so it is rewritten here as root.
-  sed -i "s|https://github.com/OWNER/REPOSITORY.git|$WORKSPACE_REMOTE|" "$cfg" && log "the remote is set in the configuration"
-fi
-
-region=${AWS_REGION:-}
-[ -n "$region" ] || fail "AWS_REGION is not set"
-
-if [ "$setup" != first_call ] && [ -n "${WORKSPACE_GIT_SECRET:-}" ]; then
-  if aws secretsmanager get-secret-value --region "$region" --secret-id "$WORKSPACE_GIT_SECRET" \
-       --query SecretString --output text 2>/dev/null \
-     | "${as_ws[@]}" /usr/local/bin/workspace secret set git --from-file - --config "$cfg" >/dev/null 2>&1; then
-    log "the push credential is set (not printed)"
-  else
-    fail "the push credential could not be read or set"
-  fi
-fi
-
-if [ -n "${WORKSPACE_TOKEN_HASH_SECRET:-}" ]; then
-  hash=/var/lib/workspace/token.sha256
-  if aws secretsmanager get-secret-value --region "$region" --secret-id "$WORKSPACE_TOKEN_HASH_SECRET" \
-       --query SecretBinary --output text 2>/dev/null | base64 -d > "$hash.new" \
-     && [ -s "$hash.new" ]; then
-    chown workspace:workspace "$hash.new"
-    chmod 0600 "$hash.new"
-    mv "$hash.new" "$hash"
-    log "the connection token's hash is in place (not printed)"
-  else
-    rm -f "$hash.new"
-    fail "the connection token's hash could not be read"
-  fi
-fi
-
-if [ "$setup" = first_call ]; then
-  log "the workspace's root is left empty for the first call"
+# AgentCore mounts /proc/sys read-only. Where there is nothing to remount (a
+# local Docker engine) it is said and the entrypoint goes on: the daemon's own
+# proof of the confinement is what decides whether it may serve.
+if mount -o remount,bind,rw /proc/sys 2>/dev/null; then
+  log "/proc/sys made writable for bwrap's --disable-userns"
 else
-  # The credential helper reads the secret file, so no token is in .git/config.
-  "${as_ws[@]}" git -c credential.helper= \
-      -c 'credential.helper=!f() { echo username=x-access-token; printf "password=%s\n" "$(cat /etc/workspace/secrets/git)"; }; f' \
-      clone -q "$WORKSPACE_REMOTE" "$app" || fail "the repository could not be cloned"
-  log "the repository is cloned"
+  log "/proc/sys could not be remounted (already writable, or not this runtime)"
+fi
 
-  if [ -n "${WORKSPACE_BRANCH:-}" ]; then
-    "${as_ws[@]}" git -C "$app" checkout -q -B "$WORKSPACE_BRANCH" || fail "the branch could not be made"
-    log "the work is on a branch of its own"
-  fi
+install -d -m 0700 -o workspace -g workspace "$app" || fail "the workspace's root could not be made"
+install -d -m 0700 -o workspace -g workspace "$data" || fail "the daemon's data directory could not be made"
+
+printf '%s\n' "$hash" > "$data/token.sha256.new" || fail "the connection token's hash could not be written"
+chown workspace:workspace "$data/token.sha256.new" || fail "the token's hash could not be given to the workspace user"
+chmod 0600 "$data/token.sha256.new" || fail "the token's hash could not be made private"
+mv "$data/token.sha256.new" "$data/token.sha256" || fail "the token's hash could not be put in place"
+log "the connection token's hash is in place (not printed)"
+
+if [ "$setup" = local ]; then
+  "${as_ws[@]}" git -C "$app" init -q -b main || fail "the repository could not be made"
+  "${as_ws[@]}" git -C "$app" -c user.name=Workspace -c user.email=workspace@example.invalid commit -q --allow-empty -m "the first commit" \
+    || fail "the first commit could not be made"
+  log "a repository of one commit is made here"
+else
+  log "the workspace's root is left empty for the first call"
 fi
 
 log "starting the daemon"

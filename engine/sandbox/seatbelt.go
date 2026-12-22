@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -43,10 +44,32 @@ var machServices = []string{
 }
 
 func quote(p string) (string, error) {
-	if strings.ContainsAny(p, "\"\\\n\x00") {
+	if strings.ContainsAny(p, "\"\\") || hasControl(p) {
 		return "", invalid(fmt.Sprintf("the path %q holds a character a Seatbelt profile cannot quote", p))
 	}
 	return `"` + p + `"`, nil
+}
+
+// hasControl says s holds a control character (a newline, a NUL, ...): none
+// is written into a profile.
+func hasControl(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0
+}
+
+// regexLiteral is the regular expression body re as a Seatbelt regex literal,
+// #"...": every pattern of a policy that is written into the profile goes
+// through it. A `"` would end the literal and what follows would be profile
+// text (a rule the policy never asked for: the escape this refuses), and a
+// control character has no business in one. So a body that holds either is
+// refused, never repaired: a backslash is the regular expression's own (the
+// body is built by regexp.QuoteMeta and the glob compiler) and cannot end the
+// literal without a `"` after it.
+func regexLiteral(what, re string) (string, error) {
+	trailing := len(re) - len(strings.TrimRight(re, `\`))
+	if strings.Contains(re, `"`) || hasControl(re) || trailing%2 == 1 {
+		return "", invalid(fmt.Sprintf("%s holds a quote or a control character, which a Seatbelt profile cannot hold in a pattern", what))
+	}
+	return `#"` + re + `"`, nil
 }
 
 // Profile is the Seatbelt profile of a policy (exported for the tests and
@@ -132,15 +155,27 @@ func profile(r resolved) (string, error) {
 	// writes: the clone and the temp, the terminals and the null device
 	w("(allow file-write* (subpath %s) (subpath %s) (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (regex #\"^/dev/ttys[0-9]+$\") (regex #\"^/dev/fd/\"))",
 		paths[r.Root], paths[r.Temp])
-	for _, pr := range protectedRules(r.Protected) {
-		w("(deny file-write* (regex #\"%s\"))", pathERE(r.Root, pr, r.Fold))
+	prules, err := protectedRules(r.Protected)
+	if err != nil {
+		return "", invalid(err.Error())
+	}
+	for _, pr := range prules {
+		lit, err := regexLiteral("a protected name", pathERE(r.Root, pr, r.Fold))
+		if err != nil {
+			return "", err
+		}
+		w("(deny file-write* (regex %s))", lit)
 	}
 	deny, err := denyRules(r.DenyRead)
 	if err != nil {
 		return "", invalid(err.Error())
 	}
 	for _, d := range deny {
-		w("(deny file-read* file-write* (regex #\"%s\"))", pathERE(r.Root, d, r.Fold))
+		lit, err := regexLiteral("a deny_read pattern", pathERE(r.Root, d, r.Fold))
+		if err != nil {
+			return "", err
+		}
+		w("(deny file-read* file-write* (regex %s))", lit)
 	}
 
 	// the probes: the one operation the engine asks of a process's sandbox
@@ -169,10 +204,14 @@ func profile(r resolved) (string, error) {
 		for _, g := range r.Writable {
 			body, err := globAbs(g)
 			if err != nil {
-				return "", invalid(fmt.Sprintf("the writable glob %q: %v", g, err))
+				return "", invalid("a writable glob does not parse: " + err.Error())
 			}
-			w("(allow file-write* (regex #\"%s\"))", body)
-			w("(allow network-outbound (remote unix-socket (path-regex #\"%s\")))", body)
+			lit, err := regexLiteral("a writable path", body)
+			if err != nil {
+				return "", err
+			}
+			w("(allow file-write* (regex %s))", lit)
+			w("(allow network-outbound (remote unix-socket (path-regex %s)))", lit)
 		}
 	}
 
@@ -181,6 +220,9 @@ func profile(r resolved) (string, error) {
 	w("(allow network-bind (local ip \"localhost:*\"))")
 	w("(allow network-inbound (local ip \"localhost:*\"))")
 	if port := r.proxyPort(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return "", invalid(fmt.Sprintf("the proxy's port %q is not a port number", port))
+		}
 		w("(allow network-outbound (remote ip \"localhost:%s\"))", port)
 	}
 	for _, port := range r.Network.Loopback {

@@ -52,6 +52,17 @@ and refused by the file tools as hidden; (4) `HiddenPathsAreNotCommitted` also f
 `git_status` or `git_diff` names the file, so a server that passed before may fail it. The tenth (2026-12-16) adds a third reserved `_meta` key, additive and
 edited in place under the same rule: environment values the caller supplies for one call to `shell`, which the host that
 calls resolves on its own side, which the command has, whose output is redacted of them, and which nothing keeps (§3.7, §6.4, §11).
+The eleventh (2026-12-17) builds `git_reset`, the tool §6.5 named and left unbuilt, **and it is not purely additive in one
+sentence**: it is the engine's `checkout`, so a tree with uncommitted changes is not refused. The work in it is committed first,
+as a checkpoint the result names, and kept with the commits the branch moves off, where §6.5 said that the call was refused and
+nothing was committed for the caller. It is edited in place under the same rule, and the
+maintainer may rule the other way. It adds the check `ResetsMoveTheBranch` (§11).
+The twelfth (2026-12-17) adds `git_push_plan` (§6.5), additive: a read-only tool for what a push would send,
+listed where `git_push` is, which takes the push's credential (§3.7). It adds the conformance cases for it to the credential checks (§11).
+The thirteenth (2026-12-19) widens one word, additive: `restored` (§6.1) may now name, as `from`, the ref a workspace's
+saves go to (the setup's `save_branch`, `docs/serve.md`, `docs/decisions/2026-12-19-decision-save-branch.md`) and not only the
+branch, since a tree rebuilt from a save began there. A save is not reviewed work: where a save ref is set a save never writes the branch.
+The fourteenth (2026-12-19) adds three optional fields to `git_push`'s result (§6.5), additive: `save_branch`, `save_moved` and `save_left_alone`, said where the workspace's owner set a ref for saves, which a successful push also moves to the pushed commit.
 What is not settled is listed in §12.
 
 ## 1. What the contract covers
@@ -362,7 +373,7 @@ form and none repeating a part of the credential, nor the remote it named:
 
 | The call | Is refused |
 |---|---|
-| carries the key to any tool but `git_fetch` and `git_push` | `req.invalid.params`, `details.field` `_meta.run.loa.workspace/credential`, before the tool's arguments are read |
+| carries the key to any tool but `git_fetch`, `git_push` and `git_push_plan` | `req.invalid.params`, `details.field` `_meta.run.loa.workspace/credential`, before the tool's arguments are read |
 | carries it to a workspace that takes none | the same, saying so |
 | carries a value that is not well formed (not an object, a part missing or of another type, a part this contract does not name) | `req.invalid.params`, `details.field` naming the part, or the key |
 | carries one for another `remote`, or whose `operations` lack the tool called | `req.invalid.params`, `details.field` `….remote` or `….operations`; nothing is sent |
@@ -553,12 +564,12 @@ shell habit does what the habit does (rule 1.4).
 baseline's listing, counted as each tool's name, description and input schema as a
 client receives them, is at most **36,000 characters** (about 9,000 tokens), and no
 description is longer than 1,500. The budget is one total for the whole baseline with
-everything listed: all twenty-seven tools, `check` offered, snapshots, `git_fetch` and
-`git_push`, each description as long as its configuration can make it. It is not a figure
+everything listed: all twenty-eight tools, `check` offered, snapshots, `git_fetch`,
+`git_push` and `git_push_plan`, each description as long as its configuration can make it. It is not a figure
 per tool and does not grow with the number of tools, since what it protects is a
 model's context, which the whole list spends; the tools still to be built fit inside it.
 It was 32,000 until 2026-11-13: that figure was set at eighteen tools from one
-measurement, and the baseline is twenty-seven.
+measurement, and the baseline is twenty-eight.
 
 An embedder's own tools (§10) are counted apart, under a bound of their own that the
 embedder states: they can neither push the baseline past its budget nor hide behind it.
@@ -586,7 +597,7 @@ also cuts it to fit, by count, and `workspace` has it whole.
 
 ## 6. The tools
 
-Twenty-seven, in seven groups. "Listed" says when a tool is in the list (§3.1). Hints
+Twenty-eight, in seven groups. "Listed" says when a tool is in the list (§3.1). Hints
 are R (read-only), D (destructive), I (idempotent), O (open-world).
 
 ### 6.1 The workspace
@@ -634,9 +645,10 @@ It says the machine, so that a caller does not spend calls finding out (rule 1.1
   when the workspace started. Names, found at the start: never a version, and no
   promise that a program works. A server that did not look leaves the field out.
 - **`restored`** is present where this workspace's tree opened at the head of a branch of its own
-  name that the remote already had (what a save leaves there), and absent where the branch began at a
-  ref: `from` (the branch), `at` (the commit the tree opened at, the head of the remote's branch of that
-  name), `saved_at` (when that commit was made, RFC 3339, UTC) and `not_restored` (what a save never
+  name that the remote already had, or of the ref its saves go to where the setup named one
+  (`save_branch`, `docs/serve.md`: the save ref is looked for first, then the branch; what a save leaves
+  there), and absent where the branch began at a ref: `from` (the branch of the remote it opened at),
+  `at` (the commit the tree opened at, the head of that branch), `saved_at` (when that commit was made, RFC 3339, UTC) and `not_restored` (what a save never
   carries, in words: ignored files, the snapshots, processes and their output, and the record of
   answered call ids). It says no more than that the remote had the branch: whether another machine did
   that work is not known to the server. What `not_restored` lists is not in the tree, whatever was there
@@ -1035,9 +1047,10 @@ answers its state.
 | `git_diff` | R I | where git is installed |
 | `git_log` | R I | where git is installed |
 | `git_commit` | (none) | where git is installed |
-| `git_reset` | D | not yet: it waits on a decision (below); then where git is installed |
+| `git_reset` | D | where git is installed |
 | `git_fetch` | O I | where git is installed and the workspace was given a remote |
 | `git_push` | O I | where git is installed, the workspace was given a remote, and it has a way to a credential for a push (its own, or the caller's with each call, §3.7) and leave to push |
+| `git_push_plan` | R O I | where `git_push` is |
 
 A repository may be made by a command while the engine lives, so a tool that needs one
 is listed and refuses, `not_found.repository`, with the next step, until there is one
@@ -1045,7 +1058,7 @@ is listed and refuses, `not_found.repository`, with the next step, until there i
 configured the workspace named, and it is never read from the repository.** A remote
 that a command or a person wrote into the repository's configuration cannot become
 where a credential is sent. So the remote cannot come true in an engine's life, and a
-workspace that was given none lists neither tool; `git_push` is listed only where the
+workspace that was given none lists neither tool; `git_push` (and `git_push_plan`) is listed only where the
 configuration also gives a way to a credential and says the workspace may push.
 
 Each takes `repo`, the path of a repository in the workspace, which may be left out when
@@ -1127,18 +1140,47 @@ embedder's in process with its own message (Arbor's module makes its own at a tu
 end, at close, and before a checkout of a dirty tree).
 
 **`git_reset(repo?, ref)`**. Resets the current branch and the working tree to `ref` (a
-commit, a branch, a tag). It is named for what it does: it moves the branch the caller
+commit, a branch, a tag, a checkpoint). It is named for what it does: it moves the branch the caller
 is on, and does not switch to another. Its description says so, and says how a caller switches to a branch or makes one where
-that is possible (`git switch` in the shell, where commands are not confined). When
-the head it leaves is not an ancestor of `ref`, that head is first kept under
-`refs/workspace/saved/<branch>/<the head's first 12 characters>`, so no commit becomes
-unreachable, and the result names the ref. A tree with uncommitted changes is refused,
-with `next` naming `git_commit` or `restore_files`; nothing is committed for the caller.
-(Arbor's module calls this operation `checkout`; that name is the module's own.)
+that is possible (`git switch` in the shell, where commands are not confined). It is the engine's
+operation `checkout`, which Arbor's module calls by that name, and does what it does:
 
-**`git_reset` is not in the baseline yet.** No server of this repository lists it, and the
-contract's data names it among the tools not built: it waits on the decision whether git
-in the shell replaces it. Its specification stays until that decision.
+- **Nothing is lost.** When the head it leaves is not an ancestor of `ref`, that head is first kept under
+  `refs/workspace/saved/<branch>/<the head's first 12 characters>`, so no commit becomes
+  unreachable, and the result names the ref (`saved`). A `ref` that is a descendant of where the branch is
+  leaves nothing behind, and the result has no `saved`.
+- **A tree with uncommitted changes is committed first**, as a checkpoint by the workspace's author,
+  and the result names the commit (`checkpoint`): the work is in it, and it is kept as any commit the
+  branch moves off is. A tree whose change is to a protected path (§3.2) is refused instead,
+  `auth.forbidden.write`, as a commit of it would be: nothing moves, the tree is as it was, the paths are
+  named and `next` says who can put them back. A path the configuration hides from reading (§3.2) is
+  neither carried by the checkpoint nor destroyed by the reset: it stays in the tree, `dirty` is true, and
+  no name is given; a reset that would destroy a tracked hidden file is refused.
+- **A snapshot is not a ref, by any route.** A snapshot holds the whole tree, hidden files included. A commit is a
+  snapshot's when a snapshot ref reaches it (the ref named, a tip, an expression for an older link of the chain,
+  the hash of a link whose own ref was pruned), or when the snapshots' own identity made it, and no branch, tag,
+  remote-tracking or saved ref reaches it; a `ref` that resolves to one is `req.invalid.params`, and `next` names `restore_files`, which
+  puts a snapshot back. A commit the workspace's own history holds is never a snapshot's.
+- **Only the workspace's own branch is moved, and only while no process runs.** A tree on another branch than the
+  workspace's own is refused, `conflict.git`, and one on no branch (a detached head) is refused the same way,
+  before any checkpoint is made: nothing is committed or moved, and `next` says to switch back (`git switch`,
+  where commands are not confined). While a process of the workspace runs the call is refused,
+  `conflict.process_running`, as `restore_files` is, naming each and the call that ends it: the move rewrites files under it.
+- **A hidden file of the owner's own is not overwritten.** A path the configuration hides that the tree holds and
+  no commit tracks (a local copy), where the commit to move to tracks it, refuses the call, `auth.forbidden.write`,
+  counting such paths and naming none; the file is as it was.
+- A `ref` that names no commit is `not_found.ref`, with `next` saying to name a commit, a branch or a tag
+  the repository has; one that git would read as an option is `req.invalid.params`. A change that holds
+  the lock is `unavailable.busy`, since the reset rewrites the tree under the same lock as a change.
+- The result: `repo`, `branch` (the same as before), `head` (the commit it names, where the branch is now),
+  `previous` (where the branch was when the call began, read under the change lock, the checkpoint apart), `checkpoint` and `saved` where
+  they apply, and `dirty`. A call sent again with its id is answered from the first
+  (§3.7).
+
+**Where the tree and the contract differ.** §6.5 as first written refused a tree with uncommitted
+changes and committed nothing for the caller. The engine commits a checkpoint first, which is what an embedder
+that moves its branch back to an earlier turn needs (the work of the turn is not lost, and no caller has to
+commit it before), and the build does the same: see the eleventh revision.
 
 **`git_fetch(repo?)`**. Fetches the branches of the workspace's remote into
 `refs/remotes/origin/*`, as a gated operation like `git_push`, so that a workspace that
@@ -1155,6 +1197,26 @@ description says that the workspace holds none, that the caller supplies one wit
 (§3.7), where, and what a model without one does: tell its user that the workspace needs a credential
 for the remote, which the host that runs the model supplies, never the model; the model
 never puts a token in a tool's argument, a file or a command. Asked for by the edge.
+
+**`git_push_plan(repo?)`**. Says what `git_push` would send, and sends nothing. Read-only and idempotent: it
+changes no file, no branch and no ref of the repository, fetches no object, and a call sent again with the
+remote unchanged is answered the same. **It does contact the remote**: it asks the remote which commit its branch
+is at (`git ls-remote`, the request `git_push` makes first), through the same gated path and with the same
+credential as the push, so it takes the credential as `git_push` does (the caller's with the call where the
+owner has it so, §3.7, listing `git_push` among its `operations`; a remote that asks for one and gets none is
+`needs.credential`), and every refusal of reading the remote is the push's, with no part of the credential in it.
+The result: `remote`, `branch`, `head` (the commit that would be pushed), `remote_head` (left out where the remote has no such
+branch), `up_to_date` (the remote's branch is at `head`: nothing would be sent), `would_push`, the `commits` it would send
+(newest first, at most 50, each `commit` and `subject`, the first line of its message) with `commit_total`, the `files`
+the head changes against what the remote has (at most 100, each `path`, `change` (`added`, `changed`, `deleted`), `protected`
+and, for a protected path, `why`; those the push would be refused for come first) with `file_total`, and `hidden`. A path the
+configuration hides from reading (§3.2) is never listed: `hidden` counts the ones among them, `file_total` counts them too, and
+no name and no commit message of a refusal names one. Where `git_push` would be refused (a protected or hidden path, or a remote
+branch with commits this one lacks), the result is still a plan, with `would_push` false and `refused`, `code`, `reason`,
+`now` and `next` in the words `git_push` would answer with; nothing was refused of the call itself. Where the remote's branch is at a commit this repository lacks, no base is known to count from: `commits` is
+empty and `commit_total` 0 though commits are pending, and `refused` says why; the same when `up_to_date`. The `subject` of a commit is
+history's own text, the line `git_log` shows, so the plan discloses nothing `git_log` does not. It is how a person is shown what
+a push would do before it is asked for.
 
 **`git_push(repo?)`**. Pushes the current branch to the branch of the same name on the
 workspace's remote, and nothing else: no other branch, no tag, no delete. It never
@@ -1181,7 +1243,11 @@ git prints and that cannot be read is the server's own failure, `internal`, neve
 of none. A
 remote whose refs cannot be read is pushed nothing, `unavailable.remote`. The result: `remote`, `branch`, `head`, and
 `pushed`, which is false when the remote's branch was at `head` already; that is a
-result, not a refusal, so a repeat reads as done.
+result, not a refusal, so a repeat reads as done. Where the workspace's owner set a ref for saves
+(`save_branch`, `docs/serve.md`) a successful push also moves that ref to `head`, by a fast-forward
+through the same guards, never forced, and the result adds `save_branch`, `save_moved` (true when this push moved
+it) and `save_left_alone` (why it was not: it had diverged from `head`, or the push to it could not be
+made; the push of the branch succeeded either way). They are left out where there is no such ref.
 
 Both run git with hooks off and redirects not followed. Both are refused,
 `conflict.git`, naming the key, where the repository's own configuration sets a key that
@@ -1741,6 +1807,13 @@ it needs `shell`, the git tools and `--commit`, and is skipped, saying why, wher
 not. It also holds that no refusal, no `git_status` and no `git_diff` of that run names the file. A push that carries a hidden path is refused the same way, which the checker cannot
 make: it can make no commit of its own to push (the engine's tests hold it).
 
+A third, `ResetsMoveTheBranch`, makes one commit of the run's and moves the branch back off it with
+`git_reset`: the result says where the branch was and is, names the ref that keeps the commit it left, the
+file the commit added is gone from the tree, a move forward to that commit leaves nothing, and a `ref` that names
+no commit is `not_found.ref`; the branch ends where the run found it, and the one thing the run leaves is the
+ref the server keeps. It needs `git_log`, `git_commit`, `git_reset` and `--commit`, and is otherwise skipped, saying why. It
+holds no dirty tree: a server that refuses one, as §6.5 first said, passes it as one that commits a checkpoint does.
+
 Two further cases hold the environment values of §3.7 where the server lists `shell`, with a value of their own making that the report never shows: `CallEnvIsRedactedFromOutput` (a command has it and prints it as `[NAME]`, and no answer, nothing `workspace` or the list says afterwards, carries it in any form; skipped, saying so, where the server refuses the key as not taken) and `CallEnvIsRefusedWhereItCannotBeTaken` (a read-only tool refuses the key before its arguments are read, and `PATH` and `LD_PRELOAD` are refused by `shell`, which runs nothing, without repeating a value).
 
 A server whose workspace is not placed yet (§3.1) answers the checker's first request 503 with a `state`
@@ -1758,7 +1831,7 @@ Mechanical rules, checked on every tool listed, the embedder's own included:
 | No description, nor an argument's, names a tool of the contract that the server does not list. A name with an underscore is found wherever it stands as a word, but for a result's field that shares it (`file_snapshots.guard_seconds`); a name that is also a word (`read`, `shell`, `change`) is found only where a text plainly names the tool: in backticks, after "call", before a call's arguments (`read {`), or as the owner of an argument (change's `check`), so that ordinary prose fails nothing | 1.2 |
 | Every result fits its declared schema, closed again to the fields it names; a text form's header holds the declared facts in order | 5.2, 5.2a |
 | A tool listed under one of the contract's names publishes the contract's result schema with only the closing removed, or none where the contract gives it a text form, and its results are held to the contract's closed schema whatever it published; a tool under any other name is held to the schema it published | 5.2, 5.2a, §10 |
-| A git credential supplied beside a call (§3.7) is held, where the server lists `git_fetch` and `git_push` (otherwise each case is skipped, saying so), by four cases, with a token the run makes up: it is in no answer to the call that supplied it, refused or not, nor in `workspace`, the list of tools or the answer to the next call (`CallerCredentialIsNotEchoed`); a tool that is read-only, or needs an argument the run leaves out (`shell`, `write`), offered the key refuses it, `req.invalid.params`, naming the key, without repeating it (`CallerCredentialIsRefusedOnOtherTools`); and, where the server takes a credential with a call (it does not refuse the key as such, naming it, which is a skip), a call with none to a remote that asks is `needs.credential` saying where a credential goes (`MissingCallerCredentialNeedsOne`, skipped where the remote asks for nothing) and one that has ended by the workspace's own clock is `unavailable.credential`, `retry: yes` (`ExpiredCallerCredentialIsUnavailable`). No call of the four pushes or changes anything | 3.7, 6.5, 7.1, 2.1 |
+| A git credential supplied beside a call (§3.7) is held, where the server lists `git_fetch` and `git_push` (otherwise each case is skipped, saying so), by four cases, with a token the run makes up: it is in no answer to the call that supplied it, refused or not, nor in `workspace`, the list of tools or the answer to the next call (`CallerCredentialIsNotEchoed`); a tool that is read-only, or needs an argument the run leaves out (`shell`, `write`), offered the key refuses it, `req.invalid.params`, naming the key, without repeating it (`CallerCredentialIsRefusedOnOtherTools`); and, where the server takes a credential with a call (it does not refuse the key as such, naming it, which is a skip), a call with none to a remote that asks is `needs.credential` saying where a credential goes (`MissingCallerCredentialNeedsOne`, skipped where the remote asks for nothing) and one that has ended by the workspace's own clock is `unavailable.credential`, `retry: yes` (`ExpiredCallerCredentialIsUnavailable`). No call of the four pushes or changes anything. Where the server lists `git_push_plan` it takes the credential too, so the first and the fourth case hold it as well, with a remote that does not fit it and an expired credential, which are refused at the door and send nothing; the key is not refused on it | 3.7, 6.5, 7.1, 2.1 |
 | Every refusal has a code, a reason, a next step and a retry; its text and its structured part agree. No secret's value comes through (`SecretsAreRedacted`): `workspace` says each secret with a name and one of the three ways, an exposed one with its variable, a gated one with its hosts, and a git one with operations among `git_fetch` and `git_push`, each of them listed where the server lists either tool (its own tools carry the secret; a server that lists neither has it attached outside the machine, and is held to nothing more); an exposed secret a command prints comes back as its variable's name in brackets from `shell`, `process_output` and `process_wait` (with no test secret given the checker cannot see a value, and holds only that what comes back between the markers it printed around the secret is that form); and where the run is given a test secret (its name, and its value in a file), the value is in no refusal of the run, no command's output, nothing `workspace` says and no tool's definition, nor encoded (base64, hexadecimal, URL-encoded) in any of these but a command's output. With neither an exposed secret nor a test secret it is skipped | 2.1, 2.2, 2.4, 7.1, §3.6, §6.1, §6.4 |
 | A list pages; a result past its bound is cut and says so and how to get the rest | 4.1 to 4.3 |
 | The list and the descriptions are the same at the start and the end of the run, and in the same order | 1.3 |
@@ -1903,7 +1976,7 @@ change fails and one that does never fails, whenever the second change arrives),
 `CommandsAreProcesses` (§6.4 and a call sent twice, §3.7), `ProcessesListenOnTheirOwnPorts` (§6.4: with two servers running, each process is said
 to listen on its own port and no other, and one that ended on none; it needs a program
 to listen with on the server, and says so where there is none), `CommandsArePutBack` (§6.4,
-§6.6), `GitReadsWithoutChanging`, `CommitsAreMade` and `HiddenPathsAreNotCommitted` (§6.5). The whole list: each baseline tool listed has §6's
+§6.6), `GitReadsWithoutChanging`, `CommitsAreMade`, `HiddenPathsAreNotCommitted` and `ResetsMoveTheBranch` (§6.5). The whole list: each baseline tool listed has §6's
 shape; the version rule (§3.3); a change of several files landing whole; a command's result naming what it changed; `restore_files` after a
 command; a repeat with a call id (§3.7); a path outside the root. The scenarios of
 Arbor's suite for `workspace-protocol/1` are carried over where they still apply.

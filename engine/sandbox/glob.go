@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,10 +24,18 @@ type rule struct {
 }
 
 func compileRule(g string, anyDepth bool) (rule, error) {
+	if why := files.PatternFault(g); why != "" {
+		return rule{}, fmt.Errorf("the pattern is not one a policy takes: %s", why)
+	}
 	p := strings.TrimSuffix(strings.TrimPrefix(g, "/"), "/")
 	body, err := files.GlobBody(p)
 	if err != nil {
 		return rule{}, err
+	}
+	// a body Go's regexp does not compile (a class like [z-a]) is refused here,
+	// where it is said, and not met as a panic when the walk of a clone builds its matcher
+	if _, err := regexp.Compile(body); err != nil {
+		return rule{}, fmt.Errorf("the pattern is not a glob that compiles")
 	}
 	anchored := !anyDepth && (strings.HasPrefix(g, "/") || strings.Contains(p, "/"))
 	return rule{body: body, anchored: anchored}, nil
@@ -34,15 +43,16 @@ func compileRule(g string, anyDepth bool) (rule, error) {
 
 // protectedRules are the protected list's names and the embedder's own,
 // each at any depth.
-func protectedRules(extra []string) []rule {
+func protectedRules(extra []string) ([]rule, error) {
 	var out []rule
 	for _, n := range append(files.ProtectedNames(), extra...) {
 		r, err := compileRule(n, true)
-		if err == nil {
-			out = append(out, r)
+		if err != nil {
+			return nil, fmt.Errorf("a protected name does not compile: %w", err)
 		}
+		out = append(out, r)
 	}
-	return out
+	return out, nil
 }
 
 func denyRules(globs []string) ([]rule, error) {

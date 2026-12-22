@@ -70,7 +70,7 @@ jobs:
           for arch in amd64 arm64; do
             mkdir -p "dist/linux_${arch}"
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
-              -ldflags "-s -w -X main.version=${RELEASE_VERSION} -X main.commit=${commit} -X main.date=${date}" \
+              -ldflags "$(scripts/ldflags.sh "${RELEASE_VERSION}" "${commit}" "${date}")" \
               -o "dist/linux_${arch}/workspace" ./cmd/workspace
           done
           ls -l dist/*/workspace
@@ -125,7 +125,7 @@ jobs:
             mkdir -p "dist/darwin_${arch}"
             CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" CC="clang -arch ${cc_arch}" \
               go build -trimpath \
-              -ldflags "-s -w -X main.version=${RELEASE_VERSION} -X main.commit=${commit} -X main.date=${date}" \
+              -ldflags "$(scripts/ldflags.sh "${RELEASE_VERSION}" "${commit}" "${date}")" \
               -o "dist/darwin_${arch}/workspace" ./cmd/workspace
           done
           ls -l dist/*/workspace

@@ -355,9 +355,17 @@ var rows = map[string]row{
 		now: fixed("the tree's head is detached: it is on no branch"),
 		next: func(a asked, _ *fault.Error) string {
 			if a.s.lists(contract.ToolShell) && a.s.writesGit() {
-				return "switch to a branch with shell (`git switch <branch>`), then call git_push again"
+				return "switch to a branch with shell (`git switch <branch>`), then call " + a.tool + " again"
 			}
 			return "ask the workspace's owner to put the tree on a branch; no tool of this workspace switches one yet"
+		}},
+	engine.CodeCheckoutBranch: {code: contract.CodeGit,
+		now: fixed("nothing was committed or moved: the tree is on another branch than the workspace's own"),
+		next: func(a asked, _ *fault.Error) string {
+			if a.s.lists(contract.ToolShell) && a.s.writesGit() {
+				return "switch back to the workspace's branch with shell (`git switch <branch>`), then call " + a.tool + " again"
+			}
+			return "ask the workspace's owner to put the tree back on the workspace's own branch; no tool of this workspace switches one"
 		}},
 }
 

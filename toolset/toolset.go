@@ -187,7 +187,7 @@ func build(cfg Config) (*tool.Registry, *server, error) {
 	// the git tools, where git is installed (§6.5)
 	git := cfg.Engine.Git() != nil
 	if git {
-		s.names = append(s.names, contract.ToolGitStatus, contract.ToolGitDiff, contract.ToolGitLog, contract.ToolGitCommit)
+		s.names = append(s.names, contract.ToolGitStatus, contract.ToolGitDiff, contract.ToolGitLog, contract.ToolGitCommit, contract.ToolGitReset)
 	}
 	// the gated git tools, where the workspace was given a remote, and for
 	// a push a credential and leave to push (§6.5)
@@ -196,7 +196,7 @@ func build(cfg Config) (*tool.Registry, *server, error) {
 		s.names = append(s.names, contract.ToolGitFetch)
 	}
 	if push {
-		s.names = append(s.names, contract.ToolGitPush)
+		s.names = append(s.names, contract.ToolGitPush, contract.ToolGitPushPlan)
 	}
 	// the snapshot tools, where snapshots are on (§6.6)
 	snapshots := cfg.Engine.SnapshotsOn()
@@ -208,13 +208,13 @@ func build(cfg Config) (*tool.Registry, *server, error) {
 		tools = append(tools, s.shellTool(), s.processListTool(), s.processOutputTool(), s.processWaitTool(), s.processKillTool())
 	}
 	if git {
-		tools = append(tools, s.gitStatusTool(), s.gitDiffTool(), s.gitLogTool(), s.gitCommitTool())
+		tools = append(tools, s.gitStatusTool(), s.gitDiffTool(), s.gitLogTool(), s.gitCommitTool(), s.gitResetTool())
 	}
 	if fetch {
 		tools = append(tools, s.gitFetchTool())
 	}
 	if push {
-		tools = append(tools, s.gitPushTool())
+		tools = append(tools, s.gitPushTool(), s.gitPushPlanTool())
 	}
 	if snapshots {
 		tools = append(tools, s.fileSnapshotsTool(), s.restoreFilesTool())

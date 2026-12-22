@@ -1181,34 +1181,97 @@ func onlyUnder(fs []FileStatus, left []ProtectedChange) bool {
 	return true
 }
 
-// notASnapshot refuses a checkout of a snapshot: it holds the whole tree,
-// hidden files included, and a branch that took it up could not be pushed. A
-// snapshot is put back with restore_files.
+// notASnapshot refuses a checkout of a snapshot, by any route to it: it holds
+// the whole tree, hidden files included, and a branch that took it up could
+// not be pushed. A snapshot is put back with restore_files. The rule: a
+// commit is a snapshot's when a ref under SnapshotRefs reaches it (a ref
+// named, a tip, an expression for an older link of the chain, the hash of a
+// link whose own ref was pruned) or when the snapshots' own identity made it
+// (the hash of a link with every ref pruned), and no branch, tag,
+// remote-tracking or saved ref reaches it: what the workspace's own history
+// holds is never a snapshot's, whatever a snapshot's chain began from.
 func (g *Git) notASnapshot(ctx context.Context, clone, ref, target string) error {
 	full, err := g.raw(ctx, clone, g.env(), nil, "rev-parse", "--symbolic-full-name", ref)
 	if err != nil {
 		return err
 	}
-	named := strings.HasPrefix(strings.TrimSpace(string(full.Stdout)), SnapshotRefs)
-	if !named {
-		tips, err := g.run(ctx, clone, "for-each-ref", "--format=%(objectname)", SnapshotRefs)
+	snapshot := strings.HasPrefix(strings.TrimSpace(string(full.Stdout)), SnapshotRefs)
+	if !snapshot {
+		reached, err := g.run(ctx, clone, "for-each-ref", "--contains", target, "--format=%(refname)", SnapshotRefs)
 		if err != nil {
 			return err
 		}
-		named = slices.Contains(strings.Fields(tips), target)
+		snapshot = strings.TrimSpace(reached) != ""
+		if !snapshot {
+			by, err := g.run(ctx, clone, "log", "-1", "--format=%an%x00%ae", target)
+			if err != nil {
+				return err
+			}
+			snapshot = strings.TrimSpace(by) == snapshotIdentity.Name+"\x00"+snapshotIdentity.Email
+		}
+		if snapshot {
+			own, err := g.run(ctx, clone, "for-each-ref", "--contains", target, "--format=%(refname)", "refs/heads/", "refs/tags/", "refs/remotes/", g.o.SavedRefs)
+			if err != nil {
+				return err
+			}
+			snapshot = strings.TrimSpace(own) == ""
+		}
 	}
-	if named {
+	if snapshot {
 		return fault.Invalid("a snapshot is the whole tree, hidden files included, and stays on this machine: it is not checked out into a branch. Put a snapshot back with restore_files",
 			fault.FieldDetail("ref", "snapshot", "a commit, branch or tag that is not a snapshot"))
 	}
 	return nil
 }
 
+// strayHiddenInTarget refuses a checkout that would overwrite a path the
+// owner hides that the tree holds and no commit tracks (the owner's own copy:
+// a checkpoint leaves it where it is) where the commit to move to tracks the
+// path: the reset would put that commit's file in its place. It counts such
+// paths and names none.
+func (g *Git) strayHiddenInTarget(ctx context.Context, clone string, st Status, target string) error {
+	var stray []string
+	for _, f := range st.Files {
+		if f.State == "untracked" && g.Hides(f.Path) && !strings.ContainsAny(f.Path, "\n") {
+			stray = append(stray, f.Path)
+		}
+	}
+	if len(stray) == 0 {
+		return nil
+	}
+	var in strings.Builder
+	for _, p := range stray {
+		in.WriteString(target + ":" + p + "\n")
+	}
+	res, err := g.raw(ctx, clone, g.env(), []byte(in.String()), "cat-file", "--batch-check=%(objecttype)")
+	if err != nil {
+		return err
+	}
+	if res.Exit != 0 {
+		return failed("cat-file", res)
+	}
+	var found []ProtectedChange
+	for i, line := range strings.Split(strings.TrimSpace(string(res.Stdout)), "\n") {
+		if i < len(stray) && strings.TrimSpace(line) == "blob" {
+			found = append(found, ProtectedChange{Path: stray[i], Change: "changed", Why: "the checkout would overwrite it", Hidden: true, stray: true})
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return protectedError("checkout", fmt.Sprintf(
+		"the checkout was not made, and the tree is as it was: the tree holds a copy of its own of %s, which the commit to move to tracks, so the move would overwrite it. "+
+			"The workspace's owner moves or removes the file himself, and then the checkout can be made", named(found)), found)
+}
+
 // CheckoutResult is where a checkout left the tree: the head, the
 // checkpoint made first ("" when the tree was clean), and the ref that
 // keeps the commits the branch moved off ("" when none were).
 type CheckoutResult struct {
-	Head       string `json:"head"`
+	Head string `json:"head"`
+	// Previous is where the branch was when the call began, the checkpoint
+	// apart.
+	Previous   string `json:"previous,omitempty"`
 	Checkpoint string `json:"checkpoint,omitempty"`
 	Saved      string `json:"saved,omitempty"`
 }
@@ -1232,6 +1295,10 @@ func (g *Git) Checkout(ctx context.Context, clone string, id Identity, ref, reas
 	// change and leaving it out would let the move overwrite or lose it
 	st, err := g.Status(ctx, clone)
 	if err != nil {
+		return CheckoutResult{}, err
+	}
+	out.Previous = st.Head
+	if err := g.strayHiddenInTarget(ctx, clone, st, target); err != nil {
 		return CheckoutResult{}, err
 	}
 	if st.Dirty() {
@@ -1392,6 +1459,38 @@ func (g *Git) LogFrom(ctx context.Context, clone string, skip, limit int) ([]Com
 		log = append(log, Commit{Hash: f[0], Author: f[1], Email: f[2], At: time.Unix(secs, 0).UTC(), Subject: f[4]})
 	}
 	return log, nil
+}
+
+// Subjects are the first lines of the messages of the commits ids name, in
+// the order given, "" for one that is no commit of the repository. An id is
+// a full commit hash, as a push plan names them.
+func (g *Git) Subjects(ctx context.Context, clone string, ids []string) ([]string, error) {
+	out := make([]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	for _, id := range ids {
+		if len(id) < 40 || strings.Trim(id, "0123456789abcdef") != "" {
+			return nil, fault.Invalid("a commit is named by its full hash", fault.FieldDetail("ids", "format", "a full commit hash"))
+		}
+	}
+	res, err := g.raw(ctx, clone, g.env(), []byte(strings.Join(ids, "\n")+"\n"), "log", "--no-walk=unsorted", "--stdin", "--format=%H%x00%s%x1e")
+	if err != nil {
+		return nil, err
+	}
+	if res.Exit != 0 {
+		return nil, failed("log", res)
+	}
+	by := map[string]string{}
+	for _, rec := range strings.Split(string(res.Stdout), "\x1e") {
+		if h, subject, ok := strings.Cut(strings.TrimLeft(rec, "\n"), "\x00"); ok {
+			by[h] = subject
+		}
+	}
+	for i, id := range ids {
+		out[i] = by[id]
+	}
+	return out, nil
 }
 
 // Diff is the work tree against its head (ref ""), against a ref, or

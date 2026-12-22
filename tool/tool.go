@@ -42,7 +42,8 @@ type Def struct {
 	Text *TextForm `json:"text_form,omitempty"`
 	// TakesCredential is set for a tool that may be called with a git
 	// credential the caller supplies in the call's `_meta` (MetaCredential):
-	// git_fetch and git_push. Every other tool refuses the key. It is the
+	// git_fetch, git_push and git_push_plan, which reads with the push's
+	// credential. Every other tool refuses the key. It is the
 	// contract's, not a published fact of the tool, and is not in its listing.
 	TakesCredential bool `json:"-"`
 	// TakesEnv is set for a tool that may be called with environment values
@@ -274,7 +275,7 @@ func (r *Registry) call(ctx context.Context, name string, args json.RawMessage) 
 	if _, has := CallOf(ctx).CallerCredential(); has && !e.def.TakesCredential {
 		return nil, &Refusal{
 			Code:    "req.invalid.params",
-			Reason:  fmt.Sprintf("%s takes no credential with its call: `%s` in `_meta` is read by %s alone", name, MetaCredential, strings.Join(CredentialOperations(), " and ")),
+			Reason:  fmt.Sprintf("%s takes no credential with its call: `%s` in `_meta` is read by %s alone", name, MetaCredential, strings.Join(append(CredentialOperations(), "git_push_plan"), ", ")),
 			Now:     "nothing was done",
 			Next:    fmt.Sprintf("call %s again without `%s` in its `_meta`", name, MetaCredential),
 			Retry:   RetryNo,

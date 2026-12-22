@@ -401,3 +401,61 @@ func TestASaveIsNotSavedWhenTheTreeChangedDuringIt(t *testing.T) {
 	assert.True(t, again.Saved, "the next save takes it, and nothing changed during it")
 	assert.True(t, onRemote(t, f.Remote, sp.Branch, "late.txt"))
 }
+
+// A save branch (docs/decisions/2026-12-19-decision-save-branch.md): a save pushes the
+// checkpoint to that ref and never to the workspace's branch, which only an approved
+// push writes.
+func TestASaveWithASaveBranchWritesThatRefAndLeavesTheBranchAlone(t *testing.T) {
+	ctx := context.Background()
+	f, _ := saveFixture(t, true, nil)
+	f.Config.SaveBranch = "saves/s.a1"
+	sp, err := f.open(t, "s.a1", openInput{})
+	require.NoError(t, err)
+	fixCalc(t, sp.Root)
+
+	res, err := sp.Engine.Save(ctx, "the host is stopping")
+	require.NoError(t, err)
+	head := enginetest.Git(t, sp.Root, "rev-parse", "HEAD")
+	assert.Equal(t, head, remoteBranch(t, f.Remote, "saves/s.a1"), "the save branch is at the checkpoint")
+	assert.Empty(t, remoteBranch(t, f.Remote, sp.Branch), "the workspace's branch is not written by a save")
+	assert.True(t, res.Saved)
+	assert.True(t, res.BranchSaved, "the ref saves go to was written")
+	assert.True(t, res.Pushed)
+	assert.Equal(t, "saves/s.a1", res.SaveBranch)
+	assert.Equal(t, sp.Branch, res.Branch, "Branch is the workspace's own")
+	assert.Equal(t, head, res.Head)
+
+	// the same again: nothing to send
+	again, err := sp.Engine.Save(ctx, "again")
+	require.NoError(t, err)
+	assert.False(t, again.Pushed)
+	assert.True(t, again.Saved)
+}
+
+// A save branch is judged as the branch is: a protected path is left out and named, and a
+// remote's save branch that moved is refused, never forced.
+func TestASaveToASaveBranchIsGuardedAsABranchIs(t *testing.T) {
+	ctx := context.Background()
+	f, _ := saveFixture(t, true, nil)
+	f.Config.SaveBranch = "saves/s.a1"
+	sp, err := f.open(t, "s.a1", openInput{})
+	require.NoError(t, err)
+	putFile(t, sp.Root, ".github/workflows/x.yml", "on: push\n")
+	putFile(t, sp.Root, "kept.txt", "kept\n")
+	res, err := sp.Engine.Save(ctx, "x")
+	require.NoError(t, err)
+	assert.Equal(t, []string{".github/workflows/x.yml"}, leftPaths(res))
+	assert.False(t, res.Saved, "something was left out")
+	assert.True(t, res.BranchSaved)
+	assert.False(t, onRemote(t, f.Remote, "saves/s.a1", ".github/workflows/x.yml"), "never carried")
+	assert.True(t, onRemote(t, f.Remote, "saves/s.a1", "kept.txt"))
+}
+
+// The save branch is another ref than the workspace's branch.
+func TestASaveBranchThatIsTheBranchIsRefusedAtTheEnginesBuild(t *testing.T) {
+	f, _ := saveFixture(t, true, nil)
+	f.Config.SaveBranch = "work/a"
+	_, err := f.open(t, "s.a1", openInput{Branch: "work/a"})
+	require.Error(t, err)
+	assert.True(t, fault.HasCode(err, "req.invalid"), "%v", err)
+}

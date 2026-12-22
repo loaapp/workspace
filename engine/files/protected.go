@@ -3,6 +3,8 @@ package files
 import (
 	"fmt"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // ProtectedPath is the protected list's rule for one path of a work tree,
@@ -42,8 +44,10 @@ func GitdirPointer(content []byte) bool {
 	return strings.HasPrefix(string(content), "gitdir:")
 }
 
-// same compares two names, case-folded when fold.
+// same compares two names composed (NFC: a name written in the decomposed
+// form, as a volume may keep it, is the same name), case-folded when fold.
 func same(fold bool, a, b string) bool {
+	a, b = norm.NFC.String(a), norm.NFC.String(b)
 	if fold {
 		return strings.EqualFold(a, b)
 	}

@@ -57,7 +57,7 @@ makes up: a command has it and prints it as [NAME], no answer carries it, any
 other tool refuses the key, and a name such as PATH or LD_PRELOAD is refused. A
 server that takes none is skipped, saying so.
 
-The checks: ToolsAreDeclared, DescriptionsNameListedTools, BadInputIsRefused, ResultsFitTheirSchema, RefusalsAreAnswers, ResultsAreBounded, ChangesSayWhatIsKept, FilesAreFound, EditsAreExact, PatchesLandWhole, ChangesLandWhole, ChecksPutChangesBack, CommandsAreProcesses, CommandsArePutBack, ProcessesListenOnTheirOwnPorts, GitReadsWithoutChanging, CommitsAreMade, HiddenPathsAreNotCommitted, SameCallSameResult, SecretsAreRedacted, CallerCredentialIsNotEchoed, CallerCredentialIsRefusedOnOtherTools, MissingCallerCredentialNeedsOne, ExpiredCallerCredentialIsUnavailable, CallEnvIsRedactedFromOutput, CallEnvIsRefusedWhereItCannotBeTaken, ListingIsWithinBudget, ListIsStable.
+The checks: ToolsAreDeclared, DescriptionsNameListedTools, BadInputIsRefused, ResultsFitTheirSchema, RefusalsAreAnswers, ResultsAreBounded, ChangesSayWhatIsKept, FilesAreFound, EditsAreExact, PatchesLandWhole, ChangesLandWhole, ChecksPutChangesBack, CommandsAreProcesses, CommandsArePutBack, ProcessesListenOnTheirOwnPorts, GitReadsWithoutChanging, CommitsAreMade, HiddenPathsAreNotCommitted, ResetsMoveTheBranch, SameCallSameResult, SecretsAreRedacted, CallerCredentialIsNotEchoed, CallerCredentialIsRefusedOnOtherTools, MissingCallerCredentialNeedsOne, ExpiredCallerCredentialIsUnavailable, CallEnvIsRedactedFromOutput, CallEnvIsRefusedWhereItCannotBeTaken, ListingIsWithinBudget, ListIsStable.
 
 A server whose workspace is not placed yet answers 503 and lists no tools
 (docs/workspace-1.md §3.1). The checker says so, and does not call it a

@@ -95,6 +95,12 @@ type gitPushResult struct {
 	Branch string `json:"branch"`
 	Head   string `json:"head"`
 	Pushed bool   `json:"pushed"`
+	// SaveBranch, SaveMoved and SaveLeftAlone say what the push did to the ref the
+	// workspace's saves go to, where its owner set one: moved to the pushed commit
+	// (a fast-forward), or left alone and why. Left out where there is none.
+	SaveBranch    string `json:"save_branch,omitempty"`
+	SaveMoved     bool   `json:"save_moved,omitempty"`
+	SaveLeftAlone string `json:"save_left_alone,omitempty"`
 }
 
 func (s *server) gitPushTool() tool.Tool {
@@ -125,14 +131,98 @@ func (s *server) gitPushTool() tool.Tool {
 		if _, err := s.repo(ctx, def.Name, a.Repo); err != nil {
 			return nil, err
 		}
-		got, err := s.e.PushBranch(ctx)
+		got, save, err := s.e.PushBranchAndSaveRef(ctx)
 		if err != nil {
 			return nil, err
 		}
-		out := &gitPushResult{Remote: got.Remote, Branch: got.Branch, Head: got.Head, Pushed: !got.UpToDate}
+		out := &gitPushResult{Remote: got.Remote, Branch: got.Branch, Head: got.Head, Pushed: !got.UpToDate,
+			SaveBranch: save.Branch, SaveMoved: save.Moved, SaveLeftAlone: save.LeftAlone}
 		if call.ID != "" {
 			s.cmd.remember(def.Name, call.ID, out)
 		}
+		return out, nil
+	})}
+}
+
+type plannedCommit struct {
+	Commit  string `json:"commit"`
+	Subject string `json:"subject"`
+}
+
+type plannedFile struct {
+	Path      string `json:"path"`
+	Change    string `json:"change"`
+	Protected bool   `json:"protected"`
+	Why       string `json:"why,omitempty"`
+}
+
+type plannedRefusal struct {
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
+	Now    string `json:"now"`
+	Next   string `json:"next"`
+}
+
+type gitPushPlanResult struct {
+	Remote      string          `json:"remote"`
+	Branch      string          `json:"branch"`
+	Head        string          `json:"head"`
+	RemoteHead  string          `json:"remote_head,omitempty"`
+	UpToDate    bool            `json:"up_to_date"`
+	WouldPush   bool            `json:"would_push"`
+	Commits     []plannedCommit `json:"commits"`
+	CommitTotal int             `json:"commit_total"`
+	Files       []plannedFile   `json:"files"`
+	FileTotal   int             `json:"file_total"`
+	Hidden      int             `json:"hidden,omitempty"`
+	Refused     *plannedRefusal `json:"refused,omitempty"`
+}
+
+func (s *server) gitPushPlanTool() tool.Tool {
+	def := contract.GitPushPlan()
+	using := "it reads with the credential a push uses, which you never see. "
+	if s.e.RemoteFromCaller() {
+		using = "it reads with a push's credential, which the caller supplies in the call's `_meta` under `" + contract.MetaCredential +
+			"` (listing git_push), as git_push's: without one a remote that asks refuses with needs.credential, and your host supplies it, never you. "
+	}
+	def.Description = fmt.Sprintf("Shows what git_push would send to %s, and sends nothing: the commits the branch has that the remote's lacks (newest first, at most %d, with subjects, which are what git_log shows, and their total), "+
+		"the files they change (at most %d, with their total), `up_to_date`, and whether git_push would be refused and why (`refused`, in its words). "+
+		"It asks the remote which commit its branch is at, fetches nothing and writes no ref, so it is safe to repeat; "+using+
+		"A hidden path is counted in `hidden`, never named. Where `refused` says the remote has commits this branch lacks, `commits` is empty though some may be pending. Call it before git_push.",
+		cut(oneLine(s.e.RemoteURL()), 200), contract.PushPlanCommits, contract.PushPlanFiles)
+	return tool.Tool{Def: def, Handler: handle(s, def.Name, func(ctx context.Context, a struct {
+		Repo string `json:"repo"`
+	}) (*gitPushPlanResult, error) {
+		if err := s.e.CheckRemote(ctx, contract.ToolGitPush); err != nil {
+			return nil, err
+		}
+		g, err := s.repo(ctx, def.Name, a.Repo)
+		if err != nil {
+			return nil, err
+		}
+		p, err := s.e.PushBranchPlan(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := &gitPushPlanResult{Remote: p.Remote, Branch: p.Branch, Head: p.Head, RemoteHead: p.RemoteHead, UpToDate: p.UpToDate,
+			Commits: []plannedCommit{}, CommitTotal: p.CommitCount, Files: []plannedFile{}, FileTotal: p.FileCount, Hidden: p.HiddenCount}
+		ids := p.Commits[:min(len(p.Commits), contract.PushPlanCommits)]
+		subjects, err := g.Subjects(ctx, s.root, ids)
+		if err != nil {
+			return nil, err
+		}
+		for i, id := range ids {
+			out.Commits = append(out.Commits, plannedCommit{Commit: id, Subject: cut(oneLine(subjects[i]), 300)})
+		}
+		for _, f := range p.Files[:min(len(p.Files), contract.PushPlanFiles)] {
+			out.Files = append(out.Files, plannedFile{Path: f.Path, Change: f.Change, Protected: f.Protected, Why: f.Why})
+		}
+		if p.Refused != nil {
+			// in the words git_push would answer it with
+			ref := s.refuse(ctx, contract.ToolGitPush, p.Refused)
+			out.Refused = &plannedRefusal{Code: ref.Code, Reason: ref.Reason, Now: ref.Now, Next: ref.Next}
+		}
+		out.WouldPush = p.Refused == nil && !p.UpToDate
 		return out, nil
 	})}
 }
@@ -175,7 +265,7 @@ func refusedInGit(output string) bool {
 // counts.
 func (s *server) gitTools() string {
 	var names []string
-	for _, n := range []string{contract.ToolGitCommit, contract.ToolGitFetch, contract.ToolGitPush} {
+	for _, n := range []string{contract.ToolGitCommit, contract.ToolGitFetch, contract.ToolGitPush, contract.ToolGitReset} {
 		if s.lists(n) {
 			names = append(names, n)
 		}
@@ -198,6 +288,9 @@ func (s *server) gitWays() string {
 	}
 	if s.lists(contract.ToolGitPush) {
 		ways = append(ways, "push with git_push")
+	}
+	if s.lists(contract.ToolGitReset) {
+		ways = append(ways, "move the branch to another commit with git_reset")
 	}
 	if len(ways) == 0 {
 		return "No tool of this workspace changes it either."

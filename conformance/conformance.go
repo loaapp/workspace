@@ -234,6 +234,7 @@ func specs() []spec {
 		{"GitReadsWithoutChanging", "6.5", "git_status, git_diff and git_log say what is there and change nothing, the index included", checkGit},
 		{"CommitsAreMade", "6.5", "git_commit commits the paths named and says the files; with nothing to commit it says so", checkCommits},
 		{"HiddenPathsAreNotCommitted", "3.2, 6.5", "a path the hidden patterns name (a .pem file, left in the tree by a command, since no file tool writes one) is not committed: git_commit of it is refused with auth.forbidden.write, nothing is committed, and it is still in the tree; and no refusal, no git_status and no git_diff names it or shows a line of it", checkHiddenNotCommitted},
+		{"ResetsMoveTheBranch", "6.5", "git_reset moves the branch the tree is on to a commit and says where it was and where it is now, keeps the commit it moved off under a ref, puts the files there, moves forward again, and refuses a ref that names no commit", checkReset},
 		{"SameCallSameResult", "3.3", "the same call against the same state gives the same result", checkRepeat},
 		{"SecretsAreRedacted", "3.6, 6.1, 6.4, 7.1", "workspace says each secret by name and how it reaches the work; an exposed secret a command prints comes back as its variable's name in brackets " +
 			"(with no test secret given the checker cannot see a value, and holds only that form between the markers it printed around the secret); " +

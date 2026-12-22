@@ -43,6 +43,9 @@ func TestPingSaysHealthyOrBusyWithoutTheToken(t *testing.T) {
 	token, err := daemon.NewToken(p.data, counted)
 	require.NoError(t, err)
 	p.cfg.Platform = daemon.PlatformAgentCore
+	// this test is of the process and the held call: the grace after a call
+	// is the busy tests' (busy_test.go)
+	p.cfg.IdleGrace = -1
 	deps := p.deps()
 	clock := enginetest.NewClock(enginetest.T0)
 	deps.Clock = clock

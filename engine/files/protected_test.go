@@ -53,3 +53,17 @@ func TestGlobBodyMatchesAsTheRuleDoes(t *testing.T) {
 		}
 	}
 }
+
+// A protected name written composed matches the path a volume keeps
+// decomposed, and the other way round.
+func TestAProtectedNameIsComposedBeforeItIsCompared(t *testing.T) {
+	extra := map[string]string{"café": ""}
+	for _, rel := range []string{"café/x.txt", "café/x.txt", "a/café"} {
+		_, ok := protectedName(rel, false, extra)
+		assert.True(t, ok, "%q", rel)
+	}
+	_, ok := protectedName("cafe/x.txt", false, extra)
+	assert.False(t, ok)
+	_, ok = protectedName("café/x.txt", false, map[string]string{"café": ""})
+	assert.True(t, ok, "the name decomposed, the path composed")
+}

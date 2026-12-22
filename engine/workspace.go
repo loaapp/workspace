@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/loaapp/workspace/engine/fault"
+	"github.com/loaapp/workspace/engine/files"
 	"github.com/loaapp/workspace/engine/gitws"
 	"github.com/loaapp/workspace/engine/sandbox"
 )
@@ -117,6 +118,8 @@ func (p Policy) Validate() error {
 	for i, x := range p.DenyRead {
 		if strings.TrimSpace(x) == "" {
 			bad(fmt.Sprintf("deny_read[%d]", i), "required", "an empty pattern hides nothing")
+		} else if why := files.PatternFault(x); why != "" {
+			bad(fmt.Sprintf("deny_read[%d]", i), "format", "a pattern is not taken where "+why)
 		}
 	}
 	for i, x := range p.Allow {

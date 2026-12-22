@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -279,8 +280,8 @@ func TestGitsRefusalIsRecognisedInWhatWasPrinted(t *testing.T) {
 	}
 }
 
-// A tool the contract says is not built yet (contract.Unbuilt: git_reset
-// among them, which waits on a decision) is listed by no workspace, however
+// A tool the contract says is not built yet (contract.Unbuilt: download and
+// upload, which wait on a link maker) is listed by no workspace, however
 // much its configuration makes possible: a tool that cannot work is not
 // listed (rule 1.2).
 func TestNoToolThatIsNotBuiltIsListed(t *testing.T) {
@@ -401,4 +402,170 @@ func TestNoSecretReachesWhatWorkspaceSays(t *testing.T) {
 			assert.NotContains(t, string(def), marker, "failing %v: %s's definition", failing, d.Name)
 		}
 	}
+}
+
+// `git_push_plan` says what git_push would send, reads the remote and sends
+// nothing, and is the same answer each time it is asked.
+func TestPushPlanSaysWhatAPushWouldSendAndSendsNothing(t *testing.T) {
+	f, s := gatedFixture(t, enginetest.MadeUpCredential, true)
+	f.write(t, "mine.go", "package calc\n")
+	one := f.ok(t, "git_commit", map[string]any{"message": "Add mine\n\nWhy."})["commit"].(string)
+	f.write(t, "more.go", "package calc\n")
+	two := f.ok(t, "git_commit", map[string]any{"message": "Add more"})["commit"].(string)
+
+	plan := f.ok(t, "git_push_plan", nil)
+	assert.Equal(t, s.URL, plan["remote"])
+	assert.Equal(t, f.sp.Branch, plan["branch"])
+	assert.Equal(t, two, plan["head"])
+	assert.Equal(t, true, plan["would_push"])
+	assert.Equal(t, false, plan["up_to_date"])
+	assert.NotContains(t, plan, "remote_head", "the remote has no such branch")
+	assert.NotContains(t, plan, "refused")
+	assert.NotContains(t, plan, "hidden")
+	assert.Equal(t, []any{map[string]any{"commit": two, "subject": "Add more"}, map[string]any{"commit": one, "subject": "Add mine"}}, plan["commits"], "newest first, the first line of each message")
+	assert.Equal(t, float64(2), plan["commit_total"])
+	files := plan["files"].([]any)
+	require.Len(t, files, 2)
+	assert.Equal(t, map[string]any{"path": "mine.go", "change": "added", "protected": false}, files[0])
+	assert.Equal(t, map[string]any{"path": "more.go", "change": "added", "protected": false}, files[1])
+	assert.Equal(t, float64(2), plan["file_total"])
+
+	// it sent nothing: the remote has no such branch, and nothing was fetched
+	_, err := exec.Command("git", "-C", f.Remote, "rev-parse", "--verify", "--quiet", "refs/heads/"+f.sp.Branch).Output()
+	assert.Error(t, err, "the remote's branch was not made")
+	assert.Equal(t, two, enginetest.Git(t, f.sp.Root, "rev-parse", "HEAD"))
+	// and it is the same answer again
+	assert.Equal(t, plan, f.ok(t, "git_push_plan", nil))
+	noSecret(t, "the plan", fmt.Sprint(plan))
+
+	// the commits the plan named are the commits the push then sent
+	f.ok(t, "git_push", nil)
+	sent := strings.Fields(enginetest.Git(t, f.Remote, "rev-list", "refs/heads/"+f.sp.Branch, "^"+f.sp.Placed.Head))
+	var named []string
+	for _, c := range plan["commits"].([]any) {
+		named = append(named, c.(map[string]any)["commit"].(string))
+	}
+	assert.Equal(t, sent, named, "what the remote gained is what the plan said, in the order it said")
+	// after the push there is nothing to send
+	done := f.ok(t, "git_push_plan", nil)
+	assert.Equal(t, true, done["up_to_date"])
+	assert.Equal(t, false, done["would_push"])
+	assert.Equal(t, two, done["remote_head"])
+	assert.Equal(t, []any{}, done["commits"])
+	assert.Equal(t, float64(0), done["commit_total"])
+
+	f.refused(t, "git_push_plan", map[string]any{"repo": "elsewhere"}, "not_found.repository")
+}
+
+// A push that would be refused is a plan that says so, in the words the push
+// would be refused with, and the commits and files it would have sent: a
+// protected path is listed first and says why.
+func TestPushPlanSaysWhenThePushWouldBeRefused(t *testing.T) {
+	f, _ := gatedFixture(t, enginetest.MadeUpCredential, true)
+	f.write(t, ".github/workflows/ci.yml", "on: push\n")
+	enginetest.Git(t, f.sp.Root, "add", "-f", ".github/workflows/ci.yml")
+	enginetest.Git(t, f.sp.Root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "A workflow")
+	plan := f.ok(t, "git_push_plan", nil)
+	assert.Equal(t, false, plan["would_push"])
+	refused := plan["refused"].(map[string]any)
+	assert.Equal(t, "auth.forbidden.write", refused["code"])
+	assert.NotEmpty(t, refused["reason"])
+	assert.NotEmpty(t, refused["next"])
+	first := plan["files"].([]any)[0].(map[string]any)
+	assert.Equal(t, ".github/workflows/ci.yml", first["path"])
+	assert.Equal(t, true, first["protected"])
+	assert.NotEmpty(t, first["why"])
+	// the refusal git_push gives is the one the plan said
+	ref := f.refused(t, "git_push", nil, "auth.forbidden.write")
+	assert.Equal(t, ref.Reason, refused["reason"])
+}
+
+// A path the owner hides is counted and never named: not in the files, not in
+// a refusal's words.
+func TestPushPlanNamesNoHiddenPath(t *testing.T) {
+	f, _ := gatedFixture(t, enginetest.MadeUpCredential, true)
+	f.write(t, "customers-made-up.pem", "MADE-UP-CONTENT\n")
+	f.write(t, "visible.go", "package calc\n")
+	enginetest.Git(t, f.sp.Root, "add", "-f", "customers-made-up.pem", "visible.go")
+	enginetest.Git(t, f.sp.Root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "Both")
+	plan := f.ok(t, "git_push_plan", nil)
+	raw, _ := json.Marshal(plan)
+	assert.NotContains(t, string(raw), "customers-made-up")
+	assert.NotContains(t, string(raw), "MADE-UP-CONTENT")
+	assert.Equal(t, float64(1), plan["hidden"])
+	assert.Equal(t, float64(2), plan["file_total"], "the hidden file is counted in all")
+	assert.Equal(t, []any{map[string]any{"path": "visible.go", "change": "added", "protected": false}}, plan["files"])
+	assert.Equal(t, false, plan["would_push"], "a hidden path is never pushed")
+	assert.Equal(t, "auth.forbidden.write", plan["refused"].(map[string]any)["code"])
+	// the plan says what git_push says, in its words, for a hidden path too
+	ref := f.refused(t, "git_push", nil, "auth.forbidden.write")
+	assert.Equal(t, ref.Reason, plan["refused"].(map[string]any)["reason"])
+	assert.Equal(t, ref.Next, plan["refused"].(map[string]any)["next"])
+}
+
+// Where the remote's branch has commits this repository lacks, the plan says
+// the push would be refused, and the remote is as it was.
+func TestPushPlanSaysWhenTheRemoteHasMovedOn(t *testing.T) {
+	f, _ := gatedFixture(t, enginetest.MadeUpCredential, true)
+	scratch := filepath.Join(enginetest.RealDir(t), "scratch")
+	enginetest.Git(t, filepath.Dir(scratch), "clone", "-q", f.Remote, scratch)
+	require.NoError(t, os.WriteFile(filepath.Join(scratch, "theirs.go"), []byte("package calc\n"), 0o644))
+	enginetest.Git(t, scratch, "add", "-A")
+	enginetest.Git(t, scratch, "commit", "-q", "-m", "theirs")
+	enginetest.Git(t, scratch, "push", "-q", "origin", "HEAD:refs/heads/"+f.sp.Branch)
+	theirs := enginetest.Git(t, scratch, "rev-parse", "HEAD")
+	f.write(t, "mine.go", "package calc\n")
+	f.ok(t, "git_commit", map[string]any{"message": "Add mine"})
+	plan := f.ok(t, "git_push_plan", nil)
+	assert.Equal(t, false, plan["would_push"])
+	assert.Equal(t, theirs, plan["remote_head"])
+	assert.Equal(t, "conflict.git", plan["refused"].(map[string]any)["code"])
+	assert.Equal(t, theirs, enginetest.Git(t, f.Remote, "rev-parse", "refs/heads/"+f.sp.Branch))
+	// the plan says what git_push says
+	ref := f.refused(t, "git_push", nil, "conflict.git")
+	assert.Equal(t, ref.Reason, plan["refused"].(map[string]any)["reason"])
+	assert.Equal(t, ref.Next, plan["refused"].(map[string]any)["next"])
+	// and, since the remote's branch is at a commit this repository lacks, no base is known to count against:
+	// the plan lists no commit though one is pending, and the field's words say so
+	assert.Equal(t, []any{}, plan["commits"])
+	assert.Equal(t, float64(0), plan["commit_total"])
+	for _, d := range f.reg.Defs() {
+		if d.Name == "git_push_plan" {
+			props := d.Output["properties"].(map[string]any)
+			assert.Contains(t, props["commits"].(map[string]any)["description"], "Empty when `refused` says the remote has commits this branch lacks")
+			assert.Contains(t, d.Description, "what git_log shows")
+		}
+	}
+}
+
+// The plan is listed where a push is, and nowhere else; it reads the remote
+// with the push's credential and every way that goes wrong is git_push's
+// refusal, saying nothing of the credential.
+func TestPushPlanIsListedWhereAPushIsAndRefusesAsAPushDoes(t *testing.T) {
+	none := newFixture(t, nil)
+	assert.NotContains(t, none.names(), "git_push_plan")
+	fetchOnly, _ := gatedFixture(t, enginetest.MadeUpCredential, false)
+	assert.NotContains(t, fetchOnly.names(), "git_push_plan")
+	f, s := gatedFixture(t, enginetest.MadeUpCredential, true)
+	assert.Contains(t, f.names(), "git_push_plan")
+	d := f.describes(t, "git_push_plan")
+	assert.Contains(t, d, s.URL)
+	assert.Contains(t, d, "sends nothing")
+
+	wrong, _ := gatedFixture(t, "x-access-token:not-the-credential-9911", true)
+	ref := wrong.refused(t, "git_push_plan", nil, "needs.credential")
+	assert.NotContains(t, said(ref), "not-the-credential-9911")
+
+	enginetest.Git(t, f.sp.Root, "config", "http.proxy", "http://127.0.0.1:1")
+	before := len(s.Sent())
+	ref = f.refused(t, "git_push_plan", nil, "conflict.git")
+	assert.Contains(t, ref.Reason, "http.proxy")
+	assert.Len(t, s.Sent(), before, "nothing was sent")
+	enginetest.Git(t, f.sp.Root, "config", "--unset", "http.proxy")
+
+	gone, _ := gatedFixture(t, enginetest.MadeUpCredential, true)
+	gone.sp.Config.Remote.URL = "http://127.0.0.1:1/app.git"
+	ref = gone.refused(t, "git_push_plan", nil, "unavailable.remote")
+	assert.Equal(t, tool.RetryYes, ref.Retry)
+	noSecret(t, "the refusal", said(ref))
 }

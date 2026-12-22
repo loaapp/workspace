@@ -430,6 +430,95 @@ func checkCommits(ctx context.Context, r *run) string {
 	return ""
 }
 
+// checkReset: §6.5, git_reset. It makes one commit of the run's, moves the
+// branch back off it and then forward again and back, so the branch ends where
+// the run found it; the commit it moved off stays under the ref the server
+// keeps for it, which is all the run leaves. It runs where the commit check
+// does, since it makes a commit.
+func checkReset(ctx context.Context, r *run) string {
+	if skip := r.need("write", "git_log", "git_commit", "git_reset"); skip != "" {
+		return skip
+	}
+	if !r.commits {
+		return "it makes a commit and moves the branch off it, which leaves a ref of the server's own in the repository; run it where that is wanted (--commit)"
+	}
+	if skip := r.noRepository(ctx); skip != "" {
+		return skip
+	}
+	headOf := func() string {
+		l := r.result(ctx, "git_log", map[string]any{"limit": 1})
+		if l == nil {
+			return ""
+		}
+		if commits := objects(l["commits"]); len(commits) == 1 {
+			h, _ := commits[0]["commit"].(string)
+			return h
+		}
+		return ""
+	}
+	before := headOf()
+	if before == "" {
+		return "the repository has no commit to move the branch back to"
+	}
+	dir := r.path("reset")
+	path := dir + "/file.txt"
+	if r.result(ctx, "write", map[string]any{"path": path, "content": "to be committed and left\n"}) == nil {
+		return ""
+	}
+	c := r.result(ctx, "git_commit", map[string]any{"message": "conformance: a commit to move the branch off (" + r.scratch + ")", "paths": []any{dir}})
+	if c == nil {
+		return ""
+	}
+	made, _ := c["commit"].(string)
+	if c["committed"] != true || made == "" || made == before {
+		r.failf("git_commit(paths=[%s]): expected a commit, got committed=%v commit=%v", dir, c["committed"], c["commit"])
+		return ""
+	}
+	back := r.result(ctx, "git_reset", map[string]any{"ref": before})
+	if back == nil {
+		return ""
+	}
+	if back["head"] != before || back["previous"] != made {
+		r.failf("git_reset(ref=%s): expected head=%s and previous=%s, got head=%v previous=%v", before, before, made, back["head"], back["previous"])
+	}
+	if saved, _ := back["saved"].(string); saved == "" {
+		r.failf("git_reset(ref=%s): the branch moved off %s, which no commit of it reaches now, and the result names no ref that keeps it (saved)", before, made)
+	}
+	if back["branch"] == "" || back["branch"] == nil {
+		r.failf("git_reset: the result names no branch")
+	}
+	if got := headOf(); got != before {
+		r.failf("git_reset(ref=%s) answered, and git_log says the branch is at %q", before, got)
+	}
+	if r.tool("stat") != nil {
+		if st := r.result(ctx, "stat", map[string]any{"path": path}); st != nil && st["exists"] == true {
+			r.failf("git_reset(ref=%s): the file the commit added is still in the tree", before)
+		}
+	}
+	// forward again, to the commit the branch moved off: it is a descendant of
+	// where the branch was, so nothing is left behind by this move
+	fwd := r.result(ctx, "git_reset", map[string]any{"ref": made})
+	if fwd != nil {
+		if fwd["head"] != made || fwd["previous"] != before {
+			r.failf("git_reset(ref=%s): expected head=%s and previous=%s, got head=%v previous=%v", made, made, before, fwd["head"], fwd["previous"])
+		}
+		if saved, _ := fwd["saved"].(string); saved != "" {
+			r.failf("git_reset(ref=%s): the branch moved to a descendant of where it was, and nothing was left, but the result names a ref that keeps it", made)
+		}
+	}
+	// a ref that names no commit is refused, and the branch stays where it is
+	bad := map[string]any{"ref": "conformance-no-such-ref-" + r.id}
+	a, err := r.call(ctx, "git_reset", bad)
+	r.refusedAs("git_reset", bad, a, err, "not_found.ref")
+	// and the branch ends where the run found it
+	if r.result(ctx, "git_reset", map[string]any{"ref": before}) != nil {
+		if got := headOf(); got != before {
+			r.failf("git_reset(ref=%s) at the end: git_log says the branch is at %q", before, got)
+		}
+	}
+	return ""
+}
+
 // checkHiddenNotCommitted: §3.2, §6.5. A path the hidden patterns name is the
 // owner's to keep from every tool: a commit that would carry one is refused
 // and the file stays where it is. (A push that carries one is refused the same

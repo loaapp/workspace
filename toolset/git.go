@@ -329,3 +329,63 @@ func (s *server) gitCommitTool() tool.Tool {
 		return out, nil
 	})}
 }
+
+// ---- git_reset ----------------------------------------------------------------------------------
+
+type gitResetResult struct {
+	Repo       string `json:"repo"`
+	Branch     string `json:"branch"`
+	Head       string `json:"head"`
+	Previous   string `json:"previous"`
+	Checkpoint string `json:"checkpoint,omitempty"`
+	Saved      string `json:"saved,omitempty"`
+	Dirty      bool   `json:"dirty"`
+}
+
+func (s *server) gitResetTool() tool.Tool {
+	def := contract.GitReset()
+	restore := ""
+	if s.lists(contract.ToolRestoreFiles) {
+		restore = " A snapshot is not a ref: put one back with restore_files."
+	}
+	switch_ := ""
+	if s.lists(contract.ToolShell) && s.writesGit() {
+		switch_ = " To switch to another branch, use `git switch` in the shell."
+	}
+	def.Description = "Moves the branch the tree is on to `ref` (a commit, branch, tag or checkpoint) and puts the files there, as git reset --hard does: it moves the branch and does not switch to another. " +
+		"Nothing is lost: uncommitted work is committed first as a `checkpoint`, and the commits the branch leaves are kept under `refs/workspace/saved/...` (`saved`), which `ref` may name to come back." + restore +
+		" Refused, with nothing moved: a protected file that differs from the head, a snapshot as `ref`, a hidden file the move would overwrite, a running process, a tree on another branch. " +
+		"`dirty` says hidden paths still differ, naming none. Hooks do not run." + switch_
+	return tool.Tool{Def: def, Handler: handle(s, def.Name, func(ctx context.Context, a struct {
+		Repo string `json:"repo"`
+		Ref  string `json:"ref"`
+	}) (*gitResetResult, error) {
+		call := tool.CallOf(ctx)
+		if call.ID != "" {
+			if was, ok := s.cmd.recall(def.Name, call.ID).(*gitResetResult); ok {
+				call.Repeat()
+				return was, nil
+			}
+		}
+		g, err := s.repo(ctx, def.Name, a.Repo)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(a.Ref) == "" {
+			return nil, &tool.Refusal{Code: contract.CodeParams, Reason: "ref is empty", Now: "nothing was moved",
+				Next: "call git_reset with the commit, branch, tag or checkpoint to move the branch to; git_log lists the commits", Retry: tool.RetryNo, Details: map[string]any{"field": "ref"}}
+		}
+		res, err := s.e.Checkout(ctx, a.Ref)
+		if err != nil {
+			return nil, err
+		}
+		out := &gitResetResult{Repo: repoPath, Head: res.Head, Previous: res.Previous, Checkpoint: res.Checkpoint, Saved: res.Saved}
+		if st, err := g.Status(ctx, s.root); err == nil {
+			out.Branch, out.Dirty = st.Branch, st.Dirty()
+		}
+		if call.ID != "" {
+			s.cmd.remember(def.Name, call.ID, out)
+		}
+		return out, nil
+	})}
+}

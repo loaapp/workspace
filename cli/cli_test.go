@@ -57,6 +57,7 @@ func TestConformancePassesAgainstTheStandIn(t *testing.T) {
 		"skip  GitReadsWithoutChanging: the server does not list git_status, git_diff, git_log\n" +
 		"skip  CommitsAreMade: the server does not list shell, git_status, git_log, git_commit\n" +
 		"skip  HiddenPathsAreNotCommitted: the server does not list shell, git_status, git_log, git_commit\n" +
+		"skip  ResetsMoveTheBranch: the server does not list git_log, git_commit, git_reset\n" +
 		"ok    SameCallSameResult\n" +
 		"skip  SecretsAreRedacted: workspace reports no secret exposed to commands, and the run was given no test secret to look for\n" +
 		"skip  CallerCredentialIsNotEchoed: the server does not list git_fetch, git_push\n" +
@@ -65,7 +66,7 @@ func TestConformancePassesAgainstTheStandIn(t *testing.T) {
 		"skip  ExpiredCallerCredentialIsUnavailable: the server does not list git_fetch, git_push\n" +
 		"skip  CallEnvIsRedactedFromOutput: the server does not list shell\n" +
 		"skip  CallEnvIsRefusedWhereItCannotBeTaken: the server does not list shell\n" +
-		"ok    ListingIsWithinBudget\nok    ListIsStable\n10 passed, 0 failed, 18 skipped\ntools: read, standin_shell, workspace, write\n"
+		"ok    ListingIsWithinBudget\nok    ListIsStable\n10 passed, 0 failed, 19 skipped\ntools: read, standin_shell, workspace, write\n"
 	listing := "listing: "
 	if i := strings.Index(stdout, listing); i < 0 || !strings.HasPrefix(stdout, want) {
 		t.Fatalf("stdout:\n%s", stdout)
@@ -141,7 +142,7 @@ func TestConformanceFailsAServerThatBreaksARule(t *testing.T) {
 	if !strings.Contains(stdout, "skip  ResultsFitTheirSchema: the server does not list read, write") {
 		t.Errorf("a skip does not say why:\n%s", stdout)
 	}
-	if stderr != "error: conformance: 1 of 28 checks failed\n" {
+	if stderr != "error: conformance: 1 of 29 checks failed\n" {
 		t.Errorf("stderr: %q", stderr)
 	}
 }

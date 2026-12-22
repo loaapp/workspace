@@ -90,8 +90,8 @@ func TestTheStandInPassesEveryCheck(t *testing.T) {
 			t.Errorf("%s: want a skip that names shell, got %q", name, skipped[name])
 		}
 	}
-	if report.Failed != 0 || report.Skipped != 18 || report.Passed != len(conformance.CheckNames())-18 {
-		t.Fatalf("want every check the stand-in's tools allow passed, and eighteen skipped:\n%s", describe(report))
+	if report.Failed != 0 || report.Skipped != 19 || report.Passed != len(conformance.CheckNames())-19 {
+		t.Fatalf("want every check the stand-in's tools allow passed, and nineteen skipped:\n%s", describe(report))
 	}
 	if got := strings.Join(report.Tools, ","); got != "read,standin_shell,workspace,write" {
 		t.Errorf("tools = %s", got)
@@ -328,7 +328,7 @@ func TestAFaultlessStandInOfTheTestPasses(t *testing.T) {
 	// The faulty server with no fault must pass, or the cases above prove
 	// nothing. It lists no shell and no patch, and their checks are skipped.
 	report := runAgainst(t, faulty(""))
-	if report.Failed != 0 || report.Skipped != 18 || report.Passed != len(conformance.CheckNames())-18 {
+	if report.Failed != 0 || report.Skipped != 19 || report.Passed != len(conformance.CheckNames())-19 {
 		t.Fatalf("want every check its three tools allow passed:\n%s", describe(report))
 	}
 }
@@ -337,7 +337,7 @@ func TestAFaultlessStandInOfTheTestPasses(t *testing.T) {
 // receipt: what the checker asks of that is met by the faultless one.
 func TestAFaultlessStandInThatKeepsReceiptsPasses(t *testing.T) {
 	report := runAgainst(t, faulty("keeps"))
-	if report.Failed != 0 || report.Skipped != 18 || report.Passed != len(conformance.CheckNames())-18 {
+	if report.Failed != 0 || report.Skipped != 19 || report.Passed != len(conformance.CheckNames())-19 {
 		t.Fatalf("want every check its three tools allow passed:\n%s", describe(report))
 	}
 	if got := strings.Join(report.Without, ","); got != "checks" {
@@ -352,7 +352,7 @@ func TestAFaultlessStandInThatKeepsReceiptsPasses(t *testing.T) {
 func TestAFaultlessStandInWithPatchPasses(t *testing.T) {
 	for _, fault := range []string{"patch", "keeps-patch"} {
 		report := runAgainst(t, faulty(fault))
-		if report.Failed != 0 || report.Skipped != 17 || report.Passed != len(conformance.CheckNames())-17 {
+		if report.Failed != 0 || report.Skipped != 18 || report.Passed != len(conformance.CheckNames())-18 {
 			t.Fatalf("%s: want every check its four tools allow passed:\n%s", fault, describe(report))
 		}
 		if !strings.HasPrefix(report.Left, "the server lists no shell, so the run removed its files with patch, which removes no directory") || strings.Contains(report.Left, "could not be removed") {
@@ -369,7 +369,7 @@ func TestAFaultlessStandInWithPatchPasses(t *testing.T) {
 func TestAFaultlessStandInWithChangePasses(t *testing.T) {
 	for _, fault := range []string{"change", "keeps-change"} {
 		report := runAgainst(t, faulty(fault))
-		if report.Failed != 0 || report.Skipped != 17 || report.Passed != len(conformance.CheckNames())-17 {
+		if report.Failed != 0 || report.Skipped != 18 || report.Passed != len(conformance.CheckNames())-18 {
 			t.Fatalf("%s: want every check its four tools allow passed:\n%s", fault, describe(report))
 		}
 		if !strings.HasPrefix(report.Left, "the server lists no shell, so the run removed its files with change, which removes no directory") || strings.Contains(report.Left, "could not be removed") {
