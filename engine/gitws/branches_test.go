@@ -244,6 +244,8 @@ func TestRemoveWorkspaceRefsInALocalClone(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(local, "wip.txt"), []byte("mine\n"), 0o644))
 
 	tip := f.commitIn(t, tree, "w.txt")
+	// the person's own remote-tracking ref of that name is theirs, as everything else of the clone
+	sh(t, local, "update-ref", "refs/remotes/origin/arbor/s1/loc", tip)
 	co, err := f.g.Checkout(ctx, tree, f.id, p.Base, "back")
 	require.NoError(t, err)
 	require.NotEmpty(t, co.Saved)
@@ -256,6 +258,7 @@ func TestRemoveWorkspaceRefsInALocalClone(t *testing.T) {
 	assert.False(t, res.Pruned, "a person's clone is never pruned")
 	assert.Zero(t, res.Objects)
 	assert.Empty(t, refs(t, local, "refs/heads/arbor", "refs/workspace"))
+	assert.NotEmpty(t, refs(t, local, "refs/remotes/origin/arbor/s1/loc"), "a person's clone keeps its remote-tracking refs")
 
 	assert.True(t, has(t, local, tip), "the objects stay: git cannot be asked what a person has not made a ref of yet")
 	assert.True(t, has(t, local, undone))
@@ -622,4 +625,70 @@ func TestASnapshotSurvivesAPruneOfItsInterruptedIndex(t *testing.T) {
 	require.NoError(t, err, "the private index named blobs the prune took")
 	assert.True(t, has(t, mirror, snap.Commit))
 	sh(t, mirror, "fsck", "--no-dangling")
+}
+
+// A workspace's branch that was pushed leaves its remote-tracking ref in the
+// mirror (a fetch makes it): removing the workspace's refs removes that too, in
+// the same transaction, so the mirror holds nothing of it and the prune frees
+// what only it reached. The remote's own branch is not touched, nor any other
+// ref of the repository's, nor another workspace's tracking ref (a branch that
+// begins with this one's name included).
+func TestRemoveWorkspaceRefsAlsoRemovesTheMirrorsRemoteTrackingRef(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	mirror, a, _ := f.open(t, "a")
+	_, b, _ := f.open(t, "b")
+	aTip := f.commitIn(t, a, "a1.txt")
+	bTip := f.commitIn(t, b, "b1.txt")
+	sh(t, a, "push", f.remote, "HEAD:refs/heads/arbor/s1/a")
+	sh(t, a, "push", f.remote, "HEAD:refs/heads/arbor/s1/ab")
+	sh(t, b, "push", f.remote, "HEAD:refs/heads/arbor/s1/b")
+	sh(t, mirror, "fetch", "origin")
+	for _, name := range []string{"arbor/s1/a", "arbor/s1/ab", "arbor/s1/b", "main"} {
+		require.Contains(t, refs(t, mirror, "refs/remotes/origin"), "refs/remotes/origin/"+name)
+	}
+	remoteTip := sh(t, f.remote, "rev-parse", "refs/heads/arbor/s1/a")
+	// the tracking ref is all that reaches a's tip in the mirror once its branch is gone
+	_, err := f.g.Remove(ctx, mirror, a)
+	require.NoError(t, err)
+
+	res, err := f.g.RemoveWorkspaceRefs(ctx, mirror, "arbor/s1/a", gitws.PruneOptions{})
+	require.NoError(t, err)
+	assert.Contains(t, res.Refs, "refs/remotes/origin/arbor/s1/a", "the tracking ref is said among the refs removed")
+	assert.Empty(t, refs(t, mirror, "refs/remotes/origin/arbor/s1/a"), "the mirror holds no ref of the workspace")
+	assert.Equal(t, []string{"refs/remotes/origin/arbor/s1/ab"}, refs(t, mirror, "refs/remotes/origin/arbor/s1/ab"), "a branch that begins with this name keeps its own")
+	assert.NotEmpty(t, refs(t, mirror, "refs/remotes/origin/arbor/s1/b"), "another workspace's stays")
+	assert.NotEmpty(t, refs(t, mirror, "refs/remotes/origin/main"), "the repository's own stay")
+	assert.Equal(t, remoteTip, sh(t, f.remote, "rev-parse", "refs/heads/arbor/s1/a"), "the remote's branch is not the mirror's to delete")
+	assert.True(t, has(t, mirror, aTip), "a's tip is still reached by arbor/s1/ab, which the same push made")
+	assert.True(t, has(t, mirror, bTip))
+
+	again, err := f.g.RemoveWorkspaceRefs(ctx, mirror, "arbor/s1/a", gitws.PruneOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, again.Refs, "a second call finds nothing to remove")
+}
+
+// The objects only a workspace's tracking ref reached are pruned with it, and kept where the caller
+// asks to keep remote-tracking refs.
+func TestRemoveWorkspaceRefsFreesWhatOnlyTheTrackingRefReached(t *testing.T) {
+	ctx := context.Background()
+	for _, keep := range []bool{false, true} {
+		f := newFx(t)
+		mirror, a, _ := f.open(t, "a")
+		aTip := f.commitIn(t, a, "a1.txt")
+		sh(t, a, "push", f.remote, "HEAD:refs/heads/arbor/s1/a")
+		sh(t, mirror, "fetch", "origin")
+		_, err := f.g.Remove(ctx, mirror, a)
+		require.NoError(t, err)
+		res, err := f.g.RemoveWorkspaceRefs(ctx, mirror, "arbor/s1/a", gitws.PruneOptions{KeepRemoteTracking: keep})
+		require.NoError(t, err)
+		if keep {
+			assert.NotEmpty(t, refs(t, mirror, "refs/remotes/origin/arbor/s1/a"))
+			assert.True(t, has(t, mirror, aTip), "kept with its ref")
+			assert.NotContains(t, res.Refs, "refs/remotes/origin/arbor/s1/a")
+		} else {
+			assert.Empty(t, refs(t, mirror, "refs/remotes/origin/arbor/s1/a"))
+			assert.False(t, has(t, mirror, aTip), "nothing in the mirror reaches it: pruned")
+		}
+	}
 }

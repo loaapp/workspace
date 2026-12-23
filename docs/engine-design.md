@@ -515,8 +515,11 @@ As built (`engine/gitws/place.go`), with what the Arbor side asked of them:
 - `RemoveWorkspaceRefs(ctx, repo, branch, PruneOptions{Grace})` answers `RefsRemoved{Refs,
   Pruned, Objects, Took}`. Under the repository's lock it deletes the branch, the heads a
   checkout saved of it (`<SavedRefs><branch>/<12 hex>`, matched exactly) and its snapshots
-  (`refs/workspace/snapshots/<branch>/<n>`, all of them, and no other workspace's), expires
-  their reflogs, and in a mirror prunes with `git gc --prune=now`: what the workspace alone
+  (`refs/workspace/snapshots/<branch>/<n>`, all of them, and no other workspace's) and, in a
+  mirror, the remote-tracking ref a fetch of the pushed branch left
+  (`refs/remotes/<remote>/<branch>` for each remote, in the same `update-ref` transaction, so
+  the mirror holds nothing of the session; `PruneOptions.KeepRemoteTracking` keeps it, and a
+  person's local clone keeps its own), expires their reflogs, and in a mirror prunes with `git gc --prune=now`: what the workspace alone
   reached is gone when the call returns. A branch that ANY work tree has checked out, a
   person's own checkout in a local clone included, is `conflict.branch_checked_out`; the
   default branch is refused when the repository names one; a name that is not a branch is

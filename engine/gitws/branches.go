@@ -151,12 +151,19 @@ type PruneOptions struct {
 	// corrupt it. Zero prunes whatever nothing reaches, now; an embedder
 	// whose workspaces run beside the removal passes DefaultPruneGrace.
 	Grace time.Duration
+	// KeepRemoteTracking keeps the mirror's remote-tracking ref of the branch
+	// (refs/remotes/<remote>/<branch>, which a fetch of the pushed branch leaves).
+	// The default removes it: it is the workspace's, and a mirror that kept it would
+	// hold the session's commits and name for good. A person's local clone keeps
+	// its own whatever this says.
+	KeepRemoteTracking bool
 }
 
 // RefsRemoved is what RemoveWorkspaceRefs did.
 type RefsRemoved struct {
 	// Refs are the refs deleted, by full name: the branch, what a checkout
-	// saved of it, and the workspace's snapshots.
+	// saved of it, the workspace's snapshots and, in a mirror, the remote-tracking
+	// ref of the branch (refs/remotes/<remote>/<branch>).
 	Refs []string `json:"refs"`
 	// Pruned says objects were pruned. It is false for a person's local
 	// clone, where only refs are removed: see RemoveWorkspaceRefs.
@@ -178,7 +185,11 @@ type RefsRemoved struct {
 // saved of it, <Options.SavedRefs><branch>/<12 hex>; and its snapshots,
 // refs/workspace/snapshots/<branch>/<n> (SnapshotOptions.Branch), all
 // matched exactly so that a branch that begins with this one's name keeps its
-// own. The reflogs of those refs are expired.
+// own; and, in a mirror only, the remote-tracking ref a fetch of the pushed
+// branch left, refs/remotes/<remote>/<branch>, for each remote the mirror has
+// (PruneOptions.KeepRemoteTracking keeps it), so that the mirror holds nothing
+// of the workspace and the prune frees what only it reached. The reflogs of
+// those refs are expired.
 //
 // In a local clone the engine cannot tell a branch it made from one a person
 // made: nothing marks it, so the caller must name only a workspace's branch,
@@ -247,6 +258,28 @@ func (g *Git) RemoveWorkspaceRefs(ctx context.Context, repo, branch string, o Pr
 		return RefsRemoved{}, err
 	}
 	doomed = append(doomed, saved...)
+	// a mirror (a bare repository the engine made) also holds, for a branch that was pushed and
+	// fetched, the remote-tracking ref of it: the workspace's too, and removed in the same
+	// transaction, so the mirror keeps nothing of the session. A person's local clone keeps its own.
+	bare, err := g.run(ctx, repo, "rev-parse", "--is-bare-repository")
+	if err != nil {
+		return RefsRemoved{}, err
+	}
+	isMirror := strings.TrimSpace(bare) == "true"
+	if isMirror && !o.KeepRemoteTracking {
+		remotes, err := g.run(ctx, repo, "remote")
+		if err != nil {
+			return RefsRemoved{}, err
+		}
+		for _, remote := range strings.Fields(remotes) {
+			ref := "refs/remotes/" + remote + "/" + branch
+			if res, err := g.raw(ctx, repo, g.env(), nil, "rev-parse", "--verify", "--quiet", ref); err != nil {
+				return RefsRemoved{}, err
+			} else if res.Exit == 0 {
+				doomed = append(doomed, ref)
+			}
+		}
+	}
 	snaps, err := g.refsUnder(ctx, repo, SnapshotRefs+branch+"/")
 	if err != nil {
 		return RefsRemoved{}, err
@@ -287,11 +320,7 @@ func (g *Git) RemoveWorkspaceRefs(ctx context.Context, repo, branch string, o Pr
 		}
 		out.Refs = doomed
 	}
-	bare, err := g.run(ctx, repo, "rev-parse", "--is-bare-repository")
-	if err != nil {
-		return RefsRemoved{}, err
-	}
-	if strings.TrimSpace(bare) == "true" {
+	if isMirror {
 		// nothing that makes objects and has not yet referred to them runs
 		// while the prune does, and the prune waits for what is in flight
 		ctx, release, err := g.exclusively(ctx, repo)
